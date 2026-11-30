@@ -207,7 +207,7 @@ await runSelf(recs.self, ({ st, info, C: c, wards }) => {
   // 我方眼倒计时
   for (const o of list.own) {
     if (o.remaining === null) continue;
-    // **取位置最近的那一个**（2026-11-22）。原先取第一个"够近"的：两个我方眼挨着插时（m9098020185 远古冰魄
+    // **取位置最近的那一个**（2026-11-22）。原先取第一个"够近"的：两个我方眼挨着插时（9098020185 远古冰魄
     // 30:57 和 33:08 两个真眼相距 80），后插的那个配到了先插的寿命上，报出"倒计时差 131 秒"，其实程序是对的
     const cands = lives.filter(l => l.team === myTeam && l.kind === o.kind && near(l, o)
                                     && l.start <= clock + 3 && l.end >= clock - GAP);

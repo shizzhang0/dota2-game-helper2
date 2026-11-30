@@ -115,7 +115,7 @@ const stableMean = stableAbs.reduce((a, b) => a + b, 0) / (stableAbs.length || 1
 console.log(`  单点尖峰候选 ${isolatedSpikes.size} 个（|差| ≥ ${EPISODE_MIN}，前后 ${RECOVERY_WINDOW} 秒内最近采样均 ≤ ${RECOVERED_MAX}）`);
 console.log(`  排除候选后的参考平均 |差| ${stableMean.toFixed(0)}，最大 ${stableSorted.at(-1) ?? 0}（仅作诊断，原始指标保留）`);
 // **终局看结束后的定格，不看"对局中最后一包"**：后者和结束那一刻之间还有一两秒被动收入，
-// 两边按整秒对齐时会差几块（m9045983491 报过 +2，而结算画面上两边一分不差）
+// 两边按整秒对齐时会差几块（9045983491 报过 +2，而结算画面上两边一分不差）
 const sign = (d) => `${d >= 0 ? "+" : ""}${d}`;
 if (ourFinal !== null && truthFinal !== null) {
   console.log(`  终局（结束后定格，即结算画面上的数）  我们 ${ourFinal}  官方 ${truthFinal}  差 ${sign(ourFinal - truthFinal)}\n`);
