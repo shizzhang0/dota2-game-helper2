@@ -121,7 +121,8 @@ export class WardVision {
     const units = mine.filter(o => (o.visionrange || 0) > 0).map(o => ({ x: o.xpos, y: o.ypos, vr: o.visionrange }));
     const sentries = mine.filter(o => o.unitname === "npc_dota_sentry_wards");
     const h = st.hero;
-    const gem = Object.values(st.items || {}).some(i => i?.name === "item_gem") && h && typeof h.xpos === "number";
+    // 宝石只在物品栏 6 格里生效：背包（slot6~8）和储藏处（stash）里的不给真视（2026-12-01，原先哪个格子都算）
+    const gem = [0, 1, 2, 3, 4, 5].some(i => st.items?.[`slot${i}`]?.name === "item_gem") && h && typeof h.xpos === "number";
     const out = [];
     for (const [k, w] of enemy) {
       // 还看得见，或者换了一个眼（同一个点重新插的，firstSeen 变了）：从头来

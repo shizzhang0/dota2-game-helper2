@@ -372,9 +372,6 @@ html, body {
 .wm-eye-lid   { fill: none; stroke: var(--w); stroke-width: .7; stroke-linecap: round; }
 /* 不知何时插的敌方眼：外面一圈品红虚线 + 黑边（见 wardmap.js 的 wardIcon）。黑边和虚线同一套间隔，
    空隙处透出底下的地图，读起来才是"虚线"而不是一圈实线 */
-.wm-ring, .wm-ring-under { fill: none; stroke-dasharray: .9 .7; }
-.wm-ring-under { stroke: #000; stroke-width: 1; }
-.wm-ring       { stroke: var(--w); stroke-width: .45; }
 /* 我方眼刚被排掉：绿色的叉 + 黑描边，和原生小地图上我方眼同色同描边（见 wardmap.js 的 crossIcon） */
 .wm-kill path { fill: none; stroke-linecap: round; }
 .wm-kill-under { stroke: #000; stroke-width: 1.7; }
