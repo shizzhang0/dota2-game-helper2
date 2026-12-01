@@ -13,7 +13,7 @@
 //   · 被排的叉：我们画的叉，回放里那个我方眼是不是真在到期前没了；以及该画没画的
 //   · 我方眼倒计时：我们显示的剩余秒数 vs 回放里那个眼真实的剩余寿命
 // 另外两项是给以后攒证据的（2026-10-21）：
-//   · 没视野、我们画着的敌方眼按离开视野多久分桶，各多少秒活、多少秒幽灵（没看见插眼的单列——渲染层给它套虚线圈）
+//   · 没视野、我们画着的敌方眼按离开视野多久分桶，各多少秒活、多少秒幽灵（没看见插眼的单列；11-23~12-01 渲染层给它套过虚线圈）
 //   · 排眼播报的两种没处理的情形：无主（-1，小兵 / 塔打掉的）、迟到（来时没有 3 秒内看见过的候选）。
 //     各自数一数回放里那几秒是不是正好死了一个敌方同类眼，攒够了再决定要不要处理（wards.md）
 //   · 有歧义的播报（来时 3 秒内看见过的候选不止一个）：逐条列出每个候选离自己英雄多远、回放里死没死，
@@ -176,8 +176,10 @@ await runSelf(recs.self, ({ st, info, C: c, wards }) => {
     const m = truthEnemy.filter(w => w.kind === d.kind && near(w, d));
     if (m.length) { posErr = Math.max(posErr, Math.min(...m.map(w => Math.hypot(w.x - d.x, w.y - d.y)))); continue; }
     const key = `${d.kind}|${d.x}|${d.y}`;
-    const g = ghosts.get(key) || { kind: d.kind, x: d.x, y: d.y, sec: 0, from: clock, to: clock, unsure: d.unsure };
-    g.sec += dt; g.to = clock; g.unsure = d.unsure;
+    // 看没看见插眼：list() 不再给（虚线圈去掉了），直接看跟踪器记的
+    const unsure = wards.enemy.get(`${enemyTeam}|${d.kind}|${d.x}|${d.y}`)?.placed === false;
+    const g = ghosts.get(key) || { kind: d.kind, x: d.x, y: d.y, sec: 0, from: clock, to: clock, unsure };
+    g.sec += dt; g.to = clock; g.unsure = unsure;
     ghosts.set(key, g);
   }
   // 按离开视野多久分桶。list() 里没有 placed / lastSeen，直接看跟踪器记着的；活不活同上面幽灵的口径
@@ -233,7 +235,7 @@ console.log(`幽灵（画着、实际已经没了）：${longG.length} 个，合
             `；另有 ${gs.length - longG.length} 个短于 ${SHORT} 秒（两边上报差一两包）`);
 for (const g of longG.sort((a, b) => b.sec - a.sec).slice(0, TOP)) {
   console.log(`  ${kindName(g.kind)} ${where(g)}  ${mmss(g.from)} ~ ${mmss(g.to)}  挂了 ${Math.round(g.sec)} 秒` +
-              (g.unsure ? "（画的是虚线圈：没看见插眼）" : ""));
+              (g.unsure ? "（没看见插眼）" : ""));
 }
 
 // ── 漏显示 ──
@@ -360,7 +362,7 @@ if (!VISION_MAP) {
   console.log(`  删了 ${shadow.length} 次：删对 ${ok.length}（省掉幽灵 ${Math.round(sum(ok.map(e => e.saved)))} 秒），` +
               `误删活眼 ${bad.length}（漏画 ${Math.round(sum(bad.map(e => e.miss)))} 秒）`);
   for (const e of shadow) {
-    console.log(`    ${mmss(e.at)} ${kindName(e.kind)} ${where(e)}${e.unsure ? "（虚线圈）" : ""} ` +
+    console.log(`    ${mmss(e.at)} ${kindName(e.kind)} ${where(e)}${e.unsure ? "（没看见插眼）" : ""} ` +
                 (e.alive ? "**误删：回放里还活着**" : "删对") + `，之后省掉幽灵 ${Math.round(e.saved)} 秒、漏画 ${Math.round(e.miss)} 秒`);
   }
 }

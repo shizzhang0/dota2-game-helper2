@@ -343,7 +343,7 @@ export class WardTracker {
         const fresh = !was || stale;
         this.enemy.set(w.key, { x: w.x, y: w.y, kind: w.kind, lastSeen: clock,
                                 firstSeen: fresh ? clock : was.firstSeen,
-                                // 第一次看见时就定下来，之后不改（见 placerNear 和 list() 的 unsure）
+                                // 第一次看见时就定下来，之后不改（见 placerNear）。现在只给对账脚本分组统计用
                                 placed: fresh ? placerNear(w, state, info.myTeam) : was.placed });
       }
     }
@@ -430,14 +430,10 @@ export class WardTracker {
                                               remaining: this.remaining(w, clock) })),
       // **敌方眼不再淡化，一律实心**（2026-11-21，用户定：实战里淡化很不明显）。画不画、什么时候删都不变，
       // 只是不再给"这条线索有多新"。
-      // unsure：没看见插眼的眼（placed === false）——我们按"第一次看见 = 刚插"算寿命，可它中途才被发现，
-      // 真实岁数不知道。五对 7.42 成对录制里没视野时画着的这类真眼 58% 的时间是活的，幽灵也全出在这一类
-      //（假眼和看见插眼的真眼合计 2513 秒、幽灵 0），所以不删，渲染层换个图形表示"不确定"。
-      // **2026-11-23 起假眼也算**：这是如实显示"没看见它什么时候插的"，不是按数据调的判据；十一对里这类假眼
-      // 8 个、活 166 / 幽灵 338 秒（幽灵全是一个眼）。见 design/wards.md「不知何时插的眼：原生图标外套虚线圈」。
+      // 11-23 ~ 12-01 这里还给过 unsure（没看见插眼，渲染层外面套虚线圈），用户定去掉了：
+      // 见 design/wards.md「去掉虚线圈」。
       enemy: [...this.enemy.values()].map(w => ({
         x: w.x, y: w.y, kind: w.kind,
-        unsure: w.placed === false,
         // visible：这一包里还看得见它。GSI 的 minimap 只推我方此刻看得见的敌方单位，
         // 所以"本包有它" = 有视野 = 原生小地图正画着它，渲染层据此不重复画（见 wardmap.js）
         visible: w.lastSeen === clock,

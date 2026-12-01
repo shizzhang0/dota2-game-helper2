@@ -40,24 +40,15 @@ const LABEL_BELOW = 60, URGENT = 10;
 // 大小约为原生的八成：叠在原生图标旁边时不至于把它盖住。
 // 坐标都是 viewBox 单位、以 (0,0) 为中心；图例复用这个函数，所以图例和地图永远一致。
 //
-// **不知何时插的敌方眼（unsure）：原生图标不动，外面套一圈品红虚线**（2026-11-23，用户从几轮示意图里挑的 R2）。
-// 假眼、真眼都画（第一次看见时旁边没有敌方英雄的）。演变：
-//   · 11-21 起只给真眼、在眼上压品红问号（G）。实战反馈**和普通敌方眼分不出来**：实际大小下眼只有十几像素，
-//     同色同轮廓、只多一个问号，看上去是同一种东西
-//   · 换轮廓的几种（菱形问号等）能分开了，但用户指出**有了问号就看不出真假眼**——中间那块被问号占了
-//   · 所以图标保持原生的样子（真假眼一眼可辨），"不确定"放在外面：一圈虚线，整体轮廓变大变圆，和普通眼分得开。
-//     代价是多挡一点旁边的东西，圈贴紧、线细一点（半径 3.4、线宽 .45）就是为了少挡
-// 不确定靠形状表达，不靠透明度（淡化在实战里看不出来，已去掉，见 renderWardMap）。
+// 敌方眼一律画成一样（2026-12-01 去掉了"不知何时插的眼"外面那圈虚线，见 design/wards.md「去掉虚线圈」）。
 const LENS = "M-2.3 0Q0 -3.1 2.3 0Q0 3.1 -2.3 0Z";
 const BALL = "M-2.4 .1Q0 -3.1 2.4 .1Q0 3 -2.4 .1Z";
-const RING = `<circle class="wm-ring-under" r="3.4"/><circle class="wm-ring" r="3.4"/>`;
-export function wardIcon(kind, x, y, scale = 1, extra = "", unsure = false) {
+export function wardIcon(kind, x, y, scale = 1, extra = "") {
   const t = `transform="translate(${x} ${y})${scale !== 1 ? ` scale(${scale})` : ""}"`;
-  const ring = unsure ? RING : "";
   return kind === "sentry"
-    ? `<g class="wm-eye" ${t}${extra}>${ring}<path class="wm-eye-under" d="${LENS}"/>` +
+    ? `<g class="wm-eye" ${t}${extra}><path class="wm-eye-under" d="${LENS}"/>` +
       `<path class="wm-eye-line" d="${LENS}"/></g>`
-    : `<g class="wm-eye" ${t}${extra}>${ring}<path class="wm-eye-ball" d="${BALL}"/>` +
+    : `<g class="wm-eye" ${t}${extra}><path class="wm-eye-ball" d="${BALL}"/>` +
       `<path class="wm-eye-pupil" d="M-.85 -.1A.85 .85 0 0 1 .85 -.1Z"/>` +
       `<path class="wm-eye-lid" d="M-1.55 .3Q0 1.8 1.55 .3"/></g>`;
 }
@@ -134,9 +125,10 @@ export function renderWardMap(m, opt, edit) {
   // 真假眼的形状见上面的 wardIcon。
   // **一律实心，不再按"多久没看见"淡化**（2026-11-21，用户定）。原先 0.12 + 0.88 × conf，
   // 用户实战里反馈淡化很不明显、淡了也照样误导；而五对 7.42 成对录制里幽灵全出在"没看见插眼的真眼"，
-  // 假眼和看见插眼的真眼没视野时画着的 2513 秒全是活的。所以确定的画实心，不确定的外面套一圈虚线（unsure），
-  // 删除时机照旧是"第一次看见 + 寿命"（minimap.js）。
-  const dot = (o) => wardIcon(o.kind, sx(o.x).toFixed(1), sy(o.y).toFixed(1), 1, "", !!o.unsure);
+  // 假眼和看见插眼的真眼没视野时画着的 2513 秒全是活的。11-23 起不确定的外面套一圈虚线，12-01 又去掉了：
+  // 画出来的圈每局才两个左右，"看见插眼"的判据本身也不准（不带圈的里头四分之一其实是旧眼）。
+  // 删除时机是"第一次看见 + 寿命"，或者真视 + 视野照到了却没出现（minimap.js）。
+  const dot = (o) => wardIcon(o.kind, sx(o.x).toFixed(1), sy(o.y).toFixed(1));
   // 被排的画叉不画点（见 crossIcon）。半径 R_DOT 比眼略小，两者在图上是同一个量级的东西。
   // 显示 wardKilledShow 秒（45），期间一直实心、到点消失（2026-11-21 起；原先按时间淡出，同上不明显）。
   const cross = (o) => crossIcon(sx(o.x), sy(o.y), R_DOT);
