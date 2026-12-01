@@ -21,7 +21,6 @@ export async function readDotaHud() {
   }
 }
 
-export const dotaHud = () => hud;
 export function onDotaHud(cb) { subs.push(cb); }
 
 /** 设置卡片里「小地图」那个下拉框的取值。`auto` = 跟着 Dota 的设置走，其余是手动指定——
