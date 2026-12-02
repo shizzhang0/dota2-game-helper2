@@ -84,11 +84,14 @@ checkUpdate();
 // 只有编辑态才会走到这里；靠本地状态位反而可能因事件漏收而彻底失灵。
 addEventListener("keydown", (ev) => { if (ev.key === "Escape") exitEdit(); });
 
-/** 主菜单的包：没有 map、player 是空对象（和 record.rs 的 is_menu 同一判法）。 */
+/** 主菜单的包：没有 map，player 是空对象、或者只说自己在主菜单（和 record.rs 的 is_menu 同一判法）。
+    后一种是对局中途掉线 / 退出时的第一包：`player` 只剩 steamid、名字和 `activity: "menu"`，没有金钱。
+    当成对局包进池子，金钱就变成 0——净资产以为花了钱没见东西，记一笔不会过期的支出
+    （9114461978 16:43 掉线，重连后一直多 367，直到下次买东西才冲掉。2026-12-03） */
 function isMenu(pkt) {
   const p = pkt.player;
   return pkt.map === undefined && p !== null && typeof p === "object" && !Array.isArray(p)
-         && Object.keys(p).length === 0;
+         && (Object.keys(p).length === 0 || p.activity === "menu");
 }
 
 // **一包处理完再处理下一包**（2026-10-15）。回调里有 await（loadConstants），Tauri 事件和 SSE
