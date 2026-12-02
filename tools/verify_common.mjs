@@ -93,7 +93,7 @@ export function matchIdFromArgs(usage) {
 function isMenu(pkt) {
   const p = pkt.player;
   return pkt.map === undefined && p !== null && typeof p === "object" && !Array.isArray(p)
-         && Object.keys(p).length === 0;
+         && (Object.keys(p).length === 0 || p.activity === "menu");
 }
 
 /** 把自己打的录制按 main.js 的顺序喂一遍，每包回调一次 onFrame({ pkt, st, info, econ, wards, tracker })。

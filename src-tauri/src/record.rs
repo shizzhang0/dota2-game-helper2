@@ -81,9 +81,13 @@ fn files(app: &tauri::AppHandle) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
-/// 主菜单的包：没有 `map`，`player` 是空对象。
+/// 主菜单的包：没有 `map`，`player` 是空对象、或者只说自己在主菜单（`activity: "menu"`，
+/// 对局中途掉线 / 退出时的第一包）。和 ui/js/main.js 的 isMenu 同一判法。
 fn is_menu(v: &serde_json::Value) -> bool {
-    v.get("map").is_none() && v.get("player").and_then(|p| p.as_object()).is_some_and(|o| o.is_empty())
+    v.get("map").is_none()
+        && v.get("player").and_then(|p| p.as_object()).is_some_and(|o| {
+            o.is_empty() || o.get("activity").and_then(|a| a.as_str()) == Some("menu")
+        })
 }
 
 fn is_post_game(v: &serde_json::Value) -> bool {
@@ -219,6 +223,7 @@ pub fn write(app: &tauri::AppHandle, v: &serde_json::Value) {
     }
     // **回到主菜单就收尾**，这一包不写。主菜单的包是 `{"provider", "player":{}, "events":[]}`：
     // 没有 `map`、`player` 是空对象；对局中途从不出现（十三份录制核对过）。
+    // 掉线 / 退出时的第一包 `player` 还带着 steamid、名字和 `activity: "menu"`，也算（见 is_menu）。
     // 不这样做的话，主菜单 30 秒一个的心跳会让断流看门狗（`IDLE_SECS` = 40）永远等不到，
     // 自己打完一局文件就一直开着。见 design/overlay.md「回到主菜单就收尾」。
     if r.sink.is_some() && is_menu(v) {
