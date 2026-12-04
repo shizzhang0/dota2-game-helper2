@@ -31,13 +31,13 @@ let hidden = false;
 // Dota 在不在前台（2026-10-15）：切到别的程序时面板收起，切回来再出现。见 foreground.rs
 let dotaFront = true;
 let wards = null;
-// 敌方眼"照到了没出现就删"用的地形和树（见 wardvision.js）。启动时读、每局开始再和本机地图包比一次：
-// Dota 可能在程序开着的时候更新了地图。比不上就是 null，这条规则关掉
+// 敌方眼"照到了没出现就删"用的地形和树（见 wardvision.js）。启动时读；读不到就是 null，这条规则关掉，每局开始再试一次。
+// 不和本机地图包核对（2026-12-04 起）：Dota 一更新就重新导出、发版
 let visionMap = null;
 function checkVisionMap() {
+  if (visionMap) return;
   loadVisionMap().then(({ map, why }) => {
-    if (!map && why) send("warn", `[wards] 不做"照到了没出现就删"：${why}`);
-    if (map && !visionMap) send("info", "[wards] 地图数据和本机一致，\"照到了没出现就删\"已启用");
+    if (!map) send("warn", `[wards] 不做"照到了没出现就删"：${why}`);
     visionMap = map;
   });
 }

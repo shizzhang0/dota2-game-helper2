@@ -6,6 +6,7 @@
 2. 重新生成 `constants/item_prices.json`，并打印它相对上一版的差异
 3. 更新 `constants/patch.json` 的版本号，以及两份 README 顶部那枚版本徽章
 4. 筛出这一版更新日志里与我们建模的机制有关的条目，供人工判断要不要动计时表
+5. 看地图改没改（ui/data/map.bin 要不要重导，见 tools/map_dump.py check）
 
 为什么不用 OpenDota、为什么只在开发机上做：见 docs/design/networth.md 的「价格源」。
 VPK 格式与踩过的坑：见 docs/design/dev-tools.md 的「常数同步」。
@@ -280,6 +281,16 @@ def report_notes(notes_txt, version):
     print("\n  以上要人读一遍，决定符 / 肉山 / 塔防 / 买活这些计时常数要不要跟着改。")
 
 
+def report_map(dota):
+    """地图改没改：敌方眼"照到了没出现就删"用的 ui/data/map.bin 是按导出时的地图做的（tools/map_dump.py）。
+    程序里不核对（2026-12-04 起），Valve 改了地图全靠这里提醒"""
+    try:
+        import map_dump  # 放这里：map_dump 反过来要 import 这个文件的 find_dota
+        print(f"\n地图：{map_dump.check(dota)}")
+    except (OSError, SystemExit) as e:
+        print(f"\n地图：没比成（{e}），手动跑 python tools/map_dump.py check")
+
+
 # ---------------------------------------------------------------- main
 
 def main():
@@ -305,6 +316,7 @@ def main():
 
     report_prices(old, prices)
     report_notes(notes_txt, version)
+    report_map(dota)
 
     if args.dry_run:
         print("\n--dry-run，没有写文件")
