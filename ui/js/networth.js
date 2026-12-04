@@ -554,6 +554,10 @@ export class EconTracker {
     this.giftPending = false;
   }
 
+  /** 传送槽充能变了：涨的记进队列（true = 自购、值 100），少的先扣白送。
+      `free` = 这一包有没有白送的那张（阵亡 / 飞鞋）。**白送每次只有 1 张**，同一包涨了不止 1 张，多出来的是自购
+      （2026-12-04）：9116384688（破晓辰星）9:40 阵亡那一包，信使正好把 9:04 买的 TP 送到，传送槽 0 → 2；
+      原先整包都当白送，那 100 一直挂在眼架估值上（买时被认成两个真眼），11:02 插真眼清架子后一直少 100 */
   noteTp(items, free, clock) {
     const tp = (items || {}).teleport0;
     const ch = tp && tp.name === "item_tpscroll" ? (tp.charges ?? 1) : 0;
@@ -561,7 +565,7 @@ export class EconTracker {
       this.tpQueue = Array(ch).fill(false);          // 首次见到的都算白送
     } else if (clock !== null && clock >= 0) {
       const d = ch - this.prevTp;
-      for (let i = 0; i < d; i++) this.tpQueue.push(!free);
+      for (let i = 0; i < d; i++) this.tpQueue.push(!(free && i === 0));
       for (let i = 0; i < -d; i++) {
         const free = this.tpQueue.indexOf(false);      // 先扣白送的
         this.tpQueue.splice(free >= 0 ? free : 0, 1);
@@ -925,9 +929,11 @@ export class EconTracker {
       // 买一张：手上那张正在用，新买的进了储藏处，信使取走，几秒后到手。实测
       // 9021653069 的 slot9：16:23 买进储藏处、16:24 被取走、16:32 进传送槽，之后一直多 100。
       // 只销**金额是 TP 整数倍、且不超过这次到手张数**的账，别的在途东西不碰。
-      if (tpUp > 0 && !tpFree) {
-        const cost = prices.tpscroll?.cost ?? 100;
-        let left = tpUp;
+      // 白送的那张（阵亡 / 飞鞋，每次 1 张）不是信使送来的，扣掉；同包多涨的照样销（见 noteTp）
+      const cost = prices.tpscroll?.cost ?? 100;
+      const paidUp = tpUp - (tpFree ? cost : 0);
+      if (paidUp > 0) {
+        let left = paidUp;
         for (let i = this.transit.length - 1; i >= 0 && left > 0; i--) {
           const v = this.transit[i].v;
           if (v > 0 && v <= left && v % cost === 0) { this.transit.splice(i, 1); left -= v; }
