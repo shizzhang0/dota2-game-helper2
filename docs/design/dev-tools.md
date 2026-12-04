@@ -195,7 +195,7 @@ import { EconTracker } from ".../ui/js/networth.js";
 `parse` 输出 `devdata/map_dump.json`（不进 git）、一张预览图，再打成 **`ui/data/map.bin`**（进 git、随程序发）；
 `pack` 只做最后这一步。`map.bin` 文件头里记着导出时本机 `maps/dota.vpk` 里 `dota.trm` / `dota.gnv` 的 CRC32，
 程序拿用户本机的比，对不上就关掉这条规则（`src-tauri/src/mapcheck.rs`）。**所以 Valve 改了地图，要重新导出、发版**：
-日志里出现 `[wards] 不做"照到了没出现就删"：地图改过了` 就是该导了。
+日志里出现 `[wards] 不做"照到了没出现就删"：地图改过了` 就是该导了。只改了树的话用 `trees`（见下面），不用开 Workshop Tools。
 
 - **树**：`maps/dota.vpk` 里的 `dota.trm` 能直接读：112 字节头（`trmp`、版本、个数 2403、两个图层名），
   之后每棵 12 字节 `int32 x, y, 图层`（2 = 一直在，0 / 1 = radiant / dire 基地图层）。`dota.gnv` 是寻路网格（64 码一格、
@@ -215,6 +215,21 @@ python tools/map_dump.py parse                       # 读 game/dota/console.log
 - 一帧里查十万次高度会超时，所以分帧（每次 think 4 行）；控制台一行太长会截断，所以一行只打 64 格
 - 工具开着时会在 addon 目录里放自己的缓存文件，`install` 是覆盖拷贝、不先删
 - `pack` 读的是**当时**本机地图包的 CRC，所以 `parse` 完马上打包（`parse` 自己会调）；导完高度、打包之前 Dota 更新过的话要重导
+
+### 只改了树：`trees`，不用重导高度（2026-12-04）
+
+Valve 常顺手加减几棵树，`dota.trm` 的 CRC 一变程序就关掉这条规则。`dota.gnv`（可走的格子）没变时地形没动，
+只要把树同步过来：
+
+```
+python tools/map_dump.py trees       # 比导出时存的 dota.trm 和本机现在的，增减的树写进 map_dump.json，再 pack
+```
+
+- `parse` 会把导出时的 `dota.trm` 存成 `devdata/map_dump.trm`，`trees` 拿它和新的比、比完换成新的。
+  **不能拿新的 `dota.trm` 直接和导出结果比**：导出时游戏里有 8 棵没刷出来（trm 里有、导出里没有，4 棵在地图边界外），会被当成新树
+- `dota.gnv` 也变了就拒绝，要走 Workshop Tools 重导
+- 2026-12-04 那次（7.42a 不变，活动更新顺带改了地图）：只加了 (-2240, -7168)、(-1792, -7168) 两棵（底路天辉二塔和三塔之间的地图边上）。
+  当时还没有快照，是把新文件去掉这两条、个数改回 2403，CRC 正好算回导出时的 0x178d9e76，才确认只改了这两棵、并补出快照的
 
 ## 准确性对账 `tools/verify_networth.mjs` / `tools/verify_wards.mjs`（2026-10-15）
 

@@ -14,6 +14,7 @@ Lua 那半在 tools/map_dump/addon/。
     （在 Workshop Tools 里跑完）
     python tools/map_dump.py parse       # 读 game/dota/console.log，写 devdata/map_dump.json、预览图和 ui/data/map.bin
     python tools/map_dump.py pack        # 只把 devdata/map_dump.json 重新打成 ui/data/map.bin
+    python tools/map_dump.py trees       # Valve 只改了树（dota.gnv 没变）：把增减的树同步进去再打包，不用重导高度
 """
 import argparse
 import json
@@ -36,9 +37,8 @@ MAP_BIN = ROOT.parent / "ui" / "data" / "map.bin"
 MAP_FILES = ("trm", "gnv")
 
 
-def map_crcs(dota):
-    """maps/dota.vpk 目录里 dota.trm、dota.gnv 的 CRC32（VPK 目录里自带，不用读文件内容）。
-    和 src-tauri/src/mapcheck.rs 读的是同一处，改了这里要同步那边"""
+def map_vpk(dota):
+    """maps/dota.vpk 目录里 maps/dota.* 这几份：{扩展名: (CRC32, 读内容的函数)}。CRC 是 VPK 目录里自带的，不用读文件内容"""
     p = dota / "maps" / "dota.vpk"
     with p.open("rb") as f:
         sig, ver, tree_size = struct.unpack("<III", f.read(12))
@@ -47,6 +47,7 @@ def map_crcs(dota):
         if ver == 2:
             f.read(16)
         tree = f.read(tree_size)
+        data_start = f.tell()           # 目录后面紧跟着内嵌数据区（archive == 0x7FFF 的条目从这里算偏移）
     out, i = {}, 0
     def cstr():
         nonlocal i
@@ -54,17 +55,43 @@ def map_crcs(dota):
         v = tree[i:j].decode("utf-8", "replace")
         i = j + 1
         return v
+    def reader(pre, archive, off, length):
+        def read():
+            if archive != 0x7FFF:
+                sys.exit(f"{p}：文件不在 dota.vpk 自己里面（archive {archive}），没处理这种情况")
+            with p.open("rb") as f:
+                f.seek(data_start + off)
+                return pre + f.read(length)
+        return read
     while (ext := cstr()):
         while (path := cstr()):
             while (name := cstr()):
-                crc, preload = struct.unpack_from("<IH", tree, i)
+                crc, preload, archive, off, length = struct.unpack_from("<IHHII", tree, i)
+                pre = tree[i + 18:i + 18 + preload]
                 i += 18 + preload
-                if path == "maps" and name == "dota" and ext in MAP_FILES:
-                    out[ext] = crc
-    missing = [e for e in MAP_FILES if e not in out]
-    if missing:
-        sys.exit(f"{p} 里找不到 maps/dota.{'、'.join(missing)}")
+                if path == "maps" and name == "dota":
+                    out[ext] = (crc, reader(pre, archive, off, length))
     return out
+
+
+def map_crcs(dota):
+    """maps/dota.vpk 目录里 dota.trm、dota.gnv 的 CRC32。
+    和 src-tauri/src/mapcheck.rs 读的是同一处，改了这里要同步那边"""
+    files = map_vpk(dota)
+    missing = [e for e in MAP_FILES if e not in files]
+    if missing:
+        sys.exit(f"maps/dota.vpk 里找不到 maps/dota.{'、'.join(missing)}")
+    return {e: files[e][0] for e in MAP_FILES}
+
+
+def trm_trees(raw):
+    """dota.trm -> 树的位置集合 {(x, y)}。112 字节头（trmp、版本、个数、两个图层名），之后每棵 12 字节 int32 x, y, 图层"""
+    if raw[:4] != b"trmp":
+        sys.exit("dota.trm 格式不对（开头不是 trmp）")
+    n = struct.unpack_from("<I", raw, 16)[0]
+    if len(raw) != 112 + 12 * n:
+        sys.exit(f"dota.trm 长度 {len(raw)} 和个数 {n} 对不上")
+    return {struct.unpack_from("<ii", raw, 112 + 12 * k) for k in range(n)}
 
 
 def pack(dota):
@@ -87,6 +114,38 @@ def pack(dota):
     MAP_BIN.parent.mkdir(exist_ok=True)
     MAP_BIN.write_bytes(buf)
     print(f"写了 {MAP_BIN}：{len(buf)} 字节，树 {len(trees)} 棵，dota.trm {crc['trm']:#010x}、dota.gnv {crc['gnv']:#010x}")
+
+
+def trees(dota):
+    """只改了树（dota.gnv 没变）时用：拿导出时存下的 dota.trm（devdata/map_dump.trm）和本机现在的比，
+    多出来、没了的树同步进 devdata/map_dump.json，再打包。不用重跑 Workshop Tools。
+    不能直接拿现在的 dota.trm 和导出结果比：导出时游戏里有几棵没刷出来（trm 里有、导出里没有，2026-11 那次 8 棵），
+    会被当成新树。两份 trm 互相比，这几棵两边都有，自然抵掉"""
+    src, snap = OUT_DIR / "map_dump.json", OUT_DIR / "map_dump.trm"
+    if not src.is_file() or not snap.is_file():
+        sys.exit(f"要有 {src} 和 {snap}（导出时的 dota.trm，parse 会存）")
+    bin_trm, bin_gnv = struct.unpack_from("<II", MAP_BIN.read_bytes(), 20)
+    files = map_vpk(dota)
+    if files["gnv"][0] != bin_gnv:
+        sys.exit("dota.gnv 也变了（可走的格子改了，地形多半也动了）：要用 Workshop Tools 重导高度（install / parse）")
+    old, new = snap.read_bytes(), files["trm"][1]()
+    if zlib.crc32(old) != bin_trm:
+        sys.exit(f"{snap} 和 map.bin 记的不是同一份 dota.trm（CRC 对不上）")
+    if zlib.crc32(new) == bin_trm:
+        print("dota.trm 没变，不用同步")
+        return
+    a, b = trm_trees(old), trm_trees(new)
+    add, gone = sorted(b - a), set(a - b)
+    m = json.loads(src.read_text(encoding="utf-8"))
+    def ground(x, y):
+        c, r = (x - m["x0"]) // m["cell"], (y - m["y0"]) // m["cell"]
+        return m["heights"][r * m["w"] + c] if 0 <= c < m["w"] and 0 <= r < m["h"] else 0
+    m["trees"] = [t for t in m["trees"] if (t[0], t[1]) not in gone] + [[x, y, ground(x, y), 1] for x, y in add]
+    print(f"多了 {len(add)} 棵：{add}")
+    print(f"没了 {len(gone)} 棵：{sorted(gone)}")
+    src.write_text(json.dumps(m), encoding="utf-8")
+    snap.write_bytes(new)
+    pack(dota)
 
 
 def install(dota):
@@ -151,6 +210,8 @@ def parse(dota, log):
     out = OUT_DIR / "map_dump.json"
     out.write_text(json.dumps({**head, "heights": heights, "trees": trees}), encoding="utf-8")
     print(f"写了 {out}：{w}×{h} 格，树 {len(trees)} 棵（END 报 {end}）")
+    # 存一份导出时的 dota.trm：以后 Valve 只改了几棵树时，trees 拿它和新的比
+    (OUT_DIR / "map_dump.trm").write_bytes(map_vpk(dota)["trm"][1]())
 
     # 高度分布：Dota 的地形是一层层台地，看看有几层
     hist = {}
@@ -173,7 +234,7 @@ def parse(dota, log):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["install", "parse", "pack"])
+    ap.add_argument("cmd", choices=["install", "parse", "pack", "trees"])
     ap.add_argument("--dota", help="Dota 2 安装目录（默认自动找）")
     ap.add_argument("--log", help="parse 用：日志文件（默认 game/dota/console.log）")
     a = ap.parse_args()
@@ -182,6 +243,8 @@ def main():
         install(dota)
     elif a.cmd == "parse":
         parse(dota, a.log)
+    elif a.cmd == "trees":
+        trees(dota)
     else:
         pack(dota)
 
