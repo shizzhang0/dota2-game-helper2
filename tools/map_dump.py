@@ -6,8 +6,8 @@
 Lua 那半在 tools/map_dump/addon/。
 
 导出的结果打成 ui/data/map.bin 随程序发（"照到了没出现就删"要用，见 ui/js/wardvision.js）。
-文件头里记着导出时本机 maps/dota.vpk 里 dota.trm（树）和 dota.gnv（可走的格子）的 CRC32：
-程序启动时拿本机的比，对不上 = 地图改过了，这条规则自动关掉，等重新导出。
+文件头里记着导出时本机 maps/dota.vpk 里 dota.trm（树）和 dota.gnv（可走的格子）的 CRC32。
+程序里不拿它核对（2026-12-04 起）：Dota 更新后跑 check（sync_constants.py 也会顺带跑），变了就 trees 或重导，然后发版。
 
 用法：
     python tools/map_dump.py install     # 把 addon 拷进 Dota 目录，打印接下来怎么跑
@@ -15,6 +15,7 @@ Lua 那半在 tools/map_dump/addon/。
     python tools/map_dump.py parse       # 读 game/dota/console.log，写 devdata/map_dump.json、预览图和 ui/data/map.bin
     python tools/map_dump.py pack        # 只把 devdata/map_dump.json 重新打成 ui/data/map.bin
     python tools/map_dump.py trees       # Valve 只改了树（dota.gnv 没变）：把增减的树同步进去再打包，不用重导高度
+    python tools/map_dump.py check       # 本机地图包和 map.bin 导出时的比：没变 / 只改了树 / 要重导
 """
 import argparse
 import json
@@ -75,13 +76,25 @@ def map_vpk(dota):
 
 
 def map_crcs(dota):
-    """maps/dota.vpk 目录里 dota.trm、dota.gnv 的 CRC32。
-    和 src-tauri/src/mapcheck.rs 读的是同一处，改了这里要同步那边"""
+    """maps/dota.vpk 目录里 dota.trm、dota.gnv 的 CRC32"""
     files = map_vpk(dota)
     missing = [e for e in MAP_FILES if e not in files]
     if missing:
         sys.exit(f"maps/dota.vpk 里找不到 maps/dota.{'、'.join(missing)}")
     return {e: files[e][0] for e in MAP_FILES}
+
+
+def check(dota):
+    """本机地图包和 ui/data/map.bin 导出时的比，返回一句话：要不要动、怎么动。
+    程序里不核对（2026-12-04 起），Valve 改了地图全靠这里发现；sync_constants.py（Dota 更新后跑的那个）每次也会调"""
+    bin_trm, bin_gnv = struct.unpack_from("<II", MAP_BIN.read_bytes(), 20)
+    crc = map_crcs(dota)
+    if crc["gnv"] != bin_gnv:
+        return (f"**可走的格子变了**（dota.gnv {bin_gnv:#010x} -> {crc['gnv']:#010x}），地形多半也动了："
+                "要用 Workshop Tools 重导（map_dump.py install / parse），然后发版")
+    if crc["trm"] != bin_trm:
+        return f"**树变了**（dota.trm {bin_trm:#010x} -> {crc['trm']:#010x}）：跑 python tools/map_dump.py trees 同步，然后发版"
+    return "和 ui/data/map.bin 导出时一样，不用动"
 
 
 def trm_trees(raw):
@@ -234,7 +247,7 @@ def parse(dota, log):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["install", "parse", "pack", "trees"])
+    ap.add_argument("cmd", choices=["install", "parse", "pack", "trees", "check"])
     ap.add_argument("--dota", help="Dota 2 安装目录（默认自动找）")
     ap.add_argument("--log", help="parse 用：日志文件（默认 game/dota/console.log）")
     a = ap.parse_args()
@@ -245,6 +258,8 @@ def main():
         parse(dota, a.log)
     elif a.cmd == "trees":
         trees(dota)
+    elif a.cmd == "check":
+        print(check(dota))
     else:
         pack(dota)
 

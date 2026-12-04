@@ -20,10 +20,8 @@
 //
 // 地形高度和树是 tools/map_dump.py 用 Workshop Tools 导出、打成 ui/data/map.bin 随程序发的。
 // **地图一改，模型就会照着旧地形判**（新树、新台阶挡住的地方当成看得见）——那就是误删活眼。
-// 所以文件头里记着导出时 dota.trm（树）和 dota.gnv（可走的格子）的 CRC32，启动和每局开始拿本机地图包里的比（mapcheck.rs），
-// 对不上、或者读不到，这条规则就关掉，其余照旧。
-
-import { isTauri } from "./source.js";
+// 程序里**不和本机地图包核对**（2026-12-04 起；之前对不上 CRC 就关掉这条规则）：每次 Dota 更新都紧接着重新导出、发版，
+// 用户接受中间那段可能用旧地图。文件头里的 CRC32 留着，开发这边用（map_dump.py check / trees，sync_constants.py 每次也会报）。
 
 const P = {
   margin: 150, hTol: 32, treeR: 90, slope: 16,
@@ -58,23 +56,13 @@ export function parseMap(buf) {
   return m;
 }
 
-let parsed = null;     // 文件只读一次；比对每次都重新做（Dota 可能在程序开着的时候更新）
+let parsed = null;     // 文件只读一次；读失败了下次再读
 
-/** 读地图并和本机地图包比对。能用就给地图，不能用给 null 和原因：{ map, why } */
+/** 读随程序发的地图数据。读到了给地图，读不到给 null 和原因：{ map, why } */
 export async function loadVisionMap() {
   try {
     parsed ??= fetch(new URL("../data/map.bin", import.meta.url)).then(r => r.arrayBuffer()).then(parseMap);
-    const m = await parsed;
-    // 浏览器里（开发用的回放、Pages 演示、对账脚本）没有本机地图包可比，照用
-    if (!isTauri()) return { map: m, why: "" };
-    const local = await window.__TAURI__.core.invoke("map_crc");
-    if (!local) return { map: null, why: "读不到本机的 maps/dota.vpk" };
-    if (local.trm !== m.trm || local.gnv !== m.gnv) {
-      const hex = (x) => "0x" + (x >>> 0).toString(16).padStart(8, "0");
-      return { map: null, why: `地图改过了（本机 dota.trm ${hex(local.trm)} / dota.gnv ${hex(local.gnv)}，` +
-                               `导出时 ${hex(m.trm)} / ${hex(m.gnv)}），等重新导出` };
-    }
-    return { map: m, why: "" };
+    return { map: await parsed, why: "" };
   } catch (e) {
     parsed = null;
     return { map: null, why: `读地图数据失败：${e?.message || e}` };

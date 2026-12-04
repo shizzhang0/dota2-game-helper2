@@ -109,7 +109,7 @@ Rust 侧有 17 处 `println!`，但 `windows_subsystem = "windows"` 让正式构
 
 Dota 更新后跑一次。四件事：找到 Dota 安装目录 → 从 VPK 里取出几份明文 KV →
 重新生成 `constants/item_prices.json` 并打印差异 → 更新 `constants/patch.json`，
-顺带筛出这一版更新日志里与我们建模的机制相关的条目。
+顺带筛出这一版更新日志里与我们建模的机制相关的条目。最后报一句地图改没改（`map_dump.py check`，见「地图数据导出」）。
 
 为什么值得自己写 VPK 解析、而不是接着用 OpenDota：见
 [networth.md 的「价格源」](networth.md#价格源)。为什么只在开发机上做、
@@ -193,9 +193,10 @@ import { EconTracker } from ".../ui/js/networth.js";
 
 敌方眼位的"照到了没出现就删"（`ui/js/wardvision.js`，见 wards.md「用地形高度和树判断看不看得见」）要每格的地面高度和树的位置。
 `parse` 输出 `devdata/map_dump.json`（不进 git）、一张预览图，再打成 **`ui/data/map.bin`**（进 git、随程序发）；
-`pack` 只做最后这一步。`map.bin` 文件头里记着导出时本机 `maps/dota.vpk` 里 `dota.trm` / `dota.gnv` 的 CRC32，
-程序拿用户本机的比，对不上就关掉这条规则（`src-tauri/src/mapcheck.rs`）。**所以 Valve 改了地图，要重新导出、发版**：
-日志里出现 `[wards] 不做"照到了没出现就删"：地图改过了` 就是该导了。只改了树的话用 `trees`（见下面），不用开 Workshop Tools。
+`pack` 只做最后这一步。`map.bin` 文件头里记着导出时本机 `maps/dota.vpk` 里 `dota.trm` / `dota.gnv` 的 CRC32。
+**程序里不拿它核对**（2026-12-04 起；之前对不上就关掉这条规则）：每次 Dota 更新都紧接着重新导出、发版，中间那段用户用的是旧地图。
+所以 **Valve 改了地图要我们自己发现**：Dota 更新后跑 `sync_constants.py` 时它最后会报一句（或者单跑 `map_dump.py check`）——
+没变就不用动；只改了树用 `trees`（见下面），不用开 Workshop Tools；`dota.gnv` 也变了要用 Workshop Tools 重导。然后发版。
 
 - **树**：`maps/dota.vpk` 里的 `dota.trm` 能直接读：112 字节头（`trmp`、版本、个数 2403、两个图层名），
   之后每棵 12 字节 `int32 x, y, 图层`（2 = 一直在，0 / 1 = radiant / dire 基地图层）。`dota.gnv` 是寻路网格（64 码一格、
@@ -218,7 +219,7 @@ python tools/map_dump.py parse                       # 读 game/dota/console.log
 
 ### 只改了树：`trees`，不用重导高度（2026-12-04）
 
-Valve 常顺手加减几棵树，`dota.trm` 的 CRC 一变程序就关掉这条规则。`dota.gnv`（可走的格子）没变时地形没动，
+Valve 常顺手加减几棵树（`check` 报"树变了"）。`dota.gnv`（可走的格子）没变时地形没动，
 只要把树同步过来：
 
 ```
