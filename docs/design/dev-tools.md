@@ -231,6 +231,30 @@ python tools/map_dump.py trees       # 比导出时存的 dota.trm 和本机现�
 - 2026-12-04 那次（7.42a 不变，活动更新顺带改了地图）：只加了 (-2240, -7168)、(-1792, -7168) 两棵（底路天辉二塔和三塔之间的地图边上）。
   当时还没有快照，是把新文件去掉这两条、个数改回 2403，CRC 正好算回导出时的 0x178d9e76，才确认只改了这两棵、并补出快照的
 
+## 视野探测 `tools/vision_probe.py`（2026-12-04）
+
+视野模型（`ui/js/wardvision.js`）的树挡多大、坡上怎么算原先都是猜的。这个工具直接问游戏：同样借 Workshop Tools 跑自定义游戏
+（`tools/vision_probe/addon/`），在指定位置放视野源（`AddFOWViewer`，受树和地形阻挡；或者放一个真单位），
+逐格问 `IsLocationVisible`，打进控制台日志。探测点按轮写在脚本的 `SETS` 里，`install --set` 时生成 Lua 列表。
+
+```
+python tools/vision_probe.py install --set r2         # 拷 addon，打印接下来怎么跑（--set 默认最新一轮）
+& "...\game\bin\win64\dota2.exe" -tools -condebug     # 启动器里选 vision_probe → Launch Tools
+dota_launch_custom_game vision_probe dota            # 等出现 VPROBE END
+python tools/vision_probe.py parse --set r2           # 写 devdata/vision_probe_r2.json，每个探测一张图 devdata/vision_probe_r2/probeNN.png
+```
+
+- **r1**：9116384688 误删的那个眼（直升机当时的几个位置）、一条坡往下走、三棵孤立的树，每 16 码问一次
+- **r2**：拿 r1 拟合的模型去对录制里的敌方单位，挑出"模型说看得见、单位却没出现"最多的 16 个视野源位置原地重放，
+  另加 5 处坡、5 个贴着树站的视野源。r1 已经知道迷雾是 64 码一格，所以每格只问格中心一次，范围放大到整个视野圈。没参与拟合，用来验证
+
+建筑自带视野，离得近的那边的迷雾会被照亮：每个探测先数一遍区域里本来就看得见的格子（`BASE`，应为 0）。
+r2 的点有的就在天辉塔旁边，所以每个探测用离自己的塔最远的那一边，放视野源之前再逐格问一遍（`B` 行），本来就看得见的格子分析时剔掉。
+每次跑还会顺带导出游戏里所有站着的树（`GridNav`）和 `ent_fow_blocker_node`（迷雾阻挡点），`parse` 时和 `ui/data/map.bin` 的树对一遍。
+
+两轮的结论和据此重做的视野规则见 wards.md「视野按游戏实测重做」。`node tools/vision_check.mjs [r2]` 拿探测结果逐格对现在的 `WardVision.sees()`，
+改了视野规则或者重导地图之后跑一遍："说看得见、游戏看不见"（误删那一侧）应该只剩视野圈正边上的。
+
 ## 准确性对账 `tools/verify_networth.mjs` / `tools/verify_wards.mjs`（2026-10-15）
 
 **拿回放当标准答案，端到端地查用户当时看到的对不对。** 同一局录两份：

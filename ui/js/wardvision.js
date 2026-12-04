@@ -1,18 +1,22 @@
-// **照到了没出现就删**（2026-11-26 做进程序；11-25 起先当影子统计跑了十四对）。见 design/wards.md「用地形高度和树判断看不看得见」。
+// **照到了没出现就删**（2026-11-26 做进程序；11-25 起先当影子统计跑了十四对）。见 design/wards.md「用地形高度和树判断看不看得见」「视野按游戏实测重做」。
 //
 // 敌方眼从数据里消失不说明它没了——多半只是我们没视野了，所以一律按寿命挂着（minimap.js）。
 // 但要是那个点此刻**真视和普通视野都照得到**、它却没出现，那它就是真没了：
 //   · 真视：1000 以内有我方真眼（照射 1050 扣一点），或者自己带着宝石、850 以内（900 扣一点）。
 //     队友的宝石、粉不算：自视角拿不到队友的物品；粉也不是区域真视，只是给范围里的英雄上个状态
-//   · 普通视野：有个我方单位离 p 不超过它的 visionrange − 150（两包之间会走动），而且
-//       - 它所在的地面不低于 p（低处看不到高处，容差 32）
-//       - 视线上没有比它更高的地形，也没有树（树所在格和周围一圈都算挡；按"树都在"算，砍掉的只会让实际更看得见）
-//     拿十四对录制里的敌方小兵 / 野怪 / 英雄验证过：模型说看得见而自视角里没出现的，小兵 0.1%、野怪 1.7%、英雄 5.1%
+//   · 普通视野：有个我方单位能看到那一格。**按游戏实测**（2026-12-04，tools/vision_probe.py 在 Workshop Tools 里逐格问引擎，
+//     两轮 65409 格；见 design/wards.md「视野按游戏实测重做」）：
+//       - 迷雾 64 码一格、对齐世界原点；距离和视线都从单位所在格的中心量到那一格的中心，不超过 visionrange − 150（两包之间会走动）
+//       - 那一格不比单位所在格高出 32 以上，视线经过的格子也不（低处看不到高处）
+//       - 每棵树挡住以它为圆心、半径 90 的圆（树都在 64 码格的格角上）；树在目标身后的不算。按"树都在"算，砍掉的只会让实际更看得见
+//       - **单位站在坡上就不算**：坡上实测对不上（会说看得见其实看不见），宁可少删
+//     两轮实测里，这样判"看得见"而游戏看不见的格子只有 31 个，全在视野圈正边上（距离正好等于半径），有 150 的余量碰不到
 // 可见却没出现、连续 2 秒，记一次候选；**再等 15 秒确认**当时给真视的那个真眼还在报——
 // 眼被排之后 GSI 还会报它一阵（尸体），刚被排掉的我方真眼会让模型以为那里还有真视（不确认时十二对里误删的 5 次全是这个）。
 // 尸体多半 0~2 秒就不报了，但**最长见过 11.6 秒**（十六对里我方真眼被排 80 次；假眼 45 次最长 9.4），
 // 所以等 15 秒（2026-11-27；原先按"最多报 7 秒"等 8 秒，9106477315 被一个报了 11.5 秒的尸体骗过、误删一个活眼）。
-// 拿不准的一律当看不见：宁可少删。十六对：删 6 次全对，幽灵少约 1370 秒，漏显示不变。
+// 拿不准的一律当看不见：宁可少删。十六对：删 6 次全对，幽灵少约 1370 秒，漏显示不变；
+// 12-04 视野按实测重做后二十五对：删 11 次全对（重做前 10 次里误删 1 次：9116384688，眼旁那棵树挡的没算对）。
 //
 // 地形高度和树是 tools/map_dump.py 用 Workshop Tools 导出、打成 ui/data/map.bin 随程序发的。
 // **地图一改，模型就会照着旧地形判**（新树、新台阶挡住的地方当成看得见）——那就是误删活眼。
@@ -22,12 +26,17 @@
 import { isTauri } from "./source.js";
 
 const P = {
-  margin: 150, hTol: 32, treeR: 1, step: 32,
+  margin: 150, hTol: 32, treeR: 90, slope: 16,
   sentrySight: 1000, gemSight: 850,
   hold: 2, confirm: 15,
 };
+const FOG = 64;        // 游戏的迷雾一格（对齐世界原点）；map.bin 的格子正好也是这一套
+const BUCKET = 256;    // 树按 256 码分桶，找视线附近的树用
 
-/** ui/data/map.bin -> { cell, x0, y0, w, h, heights, tree, trm, gnv }。格式见 tools/map_dump.py 的 pack */
+const bucketKey = (gx, gy) => (gx + 512) * 1024 + (gy + 512);
+
+/** ui/data/map.bin -> { cell, x0, y0, w, h, heights, trees, trm, gnv }。格式见 tools/map_dump.py 的 pack。
+    trees：256 码一桶，bucketKey -> [x0, y0, x1, y1, ...] */
 export function parseMap(buf) {
   const v = new DataView(buf instanceof ArrayBuffer ? buf : buf.buffer, buf.byteOffset || 0, buf.byteLength);
   const magic = String.fromCharCode(v.getUint8(0), v.getUint8(1), v.getUint8(2), v.getUint8(3));
@@ -39,10 +48,12 @@ export function parseMap(buf) {
   if (v.byteLength !== 32 + 2 * n + 4 * trees) throw new Error(`map.bin 长度不对（${v.byteLength}）`);
   m.heights = new Int16Array(n);
   for (let i = 0; i < n; i++) m.heights[i] = v.getInt16(32 + 2 * i, true);
-  m.tree = new Uint8Array(n);
+  // 树：按 256 码分桶存坐标（视线离树多远要用树的真实位置）
+  m.trees = new Map();
   for (let i = 0, o = 32 + 2 * n; i < trees; i++, o += 4) {
-    const c = Math.floor((v.getInt16(o, true) - m.x0) / m.cell), r = Math.floor((v.getInt16(o + 2, true) - m.y0) / m.cell);
-    if (c >= 0 && c < m.w && r >= 0 && r < m.h) m.tree[r * m.w + c] = 1;
+    const x = v.getInt16(o, true), y = v.getInt16(o + 2, true);
+    const k = bucketKey(Math.floor(x / BUCKET), Math.floor(y / BUCKET));
+    (m.trees.get(k) || m.trees.set(k, []).get(k)).push(x, y);
   }
   return m;
 }
@@ -83,29 +94,35 @@ export class WardVision {
     return c < 0 || c >= w || r < 0 || r >= h ? -16384 : heights[r * w + c];
   }
 
-  treeNear(x, y) {
-    const { cell, x0, y0, w, h, tree } = this.m;
-    const c = Math.floor((x - x0) / cell), r = Math.floor((y - y0) / cell);
-    for (let dr = -P.treeR; dr <= P.treeR; dr++) for (let dc = -P.treeR; dc <= P.treeR; dc++) {
-      const rr = r + dr, cc = c + dc;
-      if (rr >= 0 && rr < h && cc >= 0 && cc < w && tree[rr * w + cc]) return true;
-    }
-    return false;
-  }
-
-  /** 单位 u（x, y, vr）能不能用普通视野看到点 p */
+  /** 单位 u（x, y, vr）能不能用普通视野看到点 p。规则见文件头，都是按游戏实测定的 */
   sees(u, p) {
-    const d = Math.hypot(u.x - p.x, u.y - p.y);
+    const ox = Math.floor(u.x / FOG) * FOG + FOG / 2, oy = Math.floor(u.y / FOG) * FOG + FOG / 2;
+    const tx = Math.floor(p.x / FOG) * FOG + FOG / 2, ty = Math.floor(p.y / FOG) * FOG + FOG / 2;
+    const dx = tx - ox, dy = ty - oy, d = Math.hypot(dx, dy);
     if (d > u.vr - P.margin) return false;
-    const hu = this.ground(u.x, u.y), hp = this.ground(p.x, p.y);
+    const hu = this.ground(ox, oy), hp = this.ground(tx, ty);
     if (hu < -1000 || hp < -1000) return false;
+    // 坡上（格高不在台地那几档上）：实测对不上，不拿来判
+    if (Math.abs(hu - Math.round(hu / 128) * 128) > P.slope) return false;
     if (hu + P.hTol < hp) return false;
-    const n = Math.max(1, Math.floor(d / P.step));
+    if (d === 0) return true;
+    const n = Math.max(1, Math.floor(d / 8));
     for (let i = 1; i < n; i++) {
-      const x = u.x + (p.x - u.x) * i / n, y = u.y + (p.y - u.y) * i / n;
-      if (this.ground(x, y) > hu + P.hTol) return false;
-      // 起点 / 终点那一格不算：单位、眼本身可能紧贴着树
-      if (i * P.step > 64 && d - i * P.step > 64 && this.treeNear(x, y)) return false;
+      if (this.ground(ox + dx * i / n, oy + dy * i / n) > hu + P.hTol) return false;
+    }
+    const R = P.treeR, L2 = d * d;
+    const gx0 = Math.floor((Math.min(ox, tx) - R) / BUCKET), gx1 = Math.floor((Math.max(ox, tx) + R) / BUCKET);
+    const gy0 = Math.floor((Math.min(oy, ty) - R) / BUCKET), gy1 = Math.floor((Math.max(oy, ty) + R) / BUCKET);
+    for (let gx = gx0; gx <= gx1; gx++) for (let gy = gy0; gy <= gy1; gy++) {
+      const b = this.m.trees.get(bucketKey(gx, gy));
+      if (!b) continue;
+      for (let i = 0; i < b.length; i += 2) {
+        const bx = b[i], by = b[i + 1];
+        // 树在目标身后（目标在它的圆里、它比目标离单位远）不挡：实测那一格照样看得见
+        if (Math.hypot(bx - tx, by - ty) < R && Math.hypot(bx - ox, by - oy) >= d) continue;
+        const t = Math.max(0, Math.min(1, ((bx - ox) * dx + (by - oy) * dy) / L2));
+        if (Math.hypot(ox + t * dx - bx, oy + t * dy - by) < R) return false;
+      }
     }
     return true;
   }
