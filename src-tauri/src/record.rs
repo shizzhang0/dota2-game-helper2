@@ -28,6 +28,8 @@ struct Recorder {
     /// 因比赛结束而收尾的那一局。它后面还会推结算期间的 POST_GAME 包，
     /// 这些包不能再懒建出一个新文件——否则每局都多一个只有结算包的碎片。
     sealed: Option<String>,
+    /// 上一次因为"不是标准地图"跳过的是哪一局（matchid、地图名、自定义游戏名拼起来），日志每局只记一次
+    skipped: Option<String>,
 }
 
 /// 每多少包 flush 一次。gzip 把数据缓存在内存里，只有 finish/flush 才落盘；
@@ -93,6 +95,18 @@ fn is_menu(v: &serde_json::Value) -> bool {
 fn is_post_game(v: &serde_json::Value) -> bool {
     v.get("map").and_then(|m| m.get("game_state")).and_then(|s| s.as_str())
         == Some("DOTA_GAMERULES_STATE_POST_GAME")
+}
+
+/// **只录标准地图**（2026-12-07 用户定，白名单而不是排除）：`map.name` 是 `start`、`map.customgamename` 为空。
+/// 活动、游乐厅、英雄演示、教程都是自定义玩法，一律不录。和 ui/js/match.js 的 standardMap 同一判法，说明在那边。
+/// 没有 `map` 的包返回 `None`（不知道，跟着当前文件走）
+fn standard_map(v: &serde_json::Value) -> Option<(bool, String)> {
+    let m = v.get("map")?;
+    let name = m.get("name").and_then(|s| s.as_str()).unwrap_or("");
+    let custom = m.get("customgamename").and_then(|s| s.as_str()).unwrap_or("");
+    let what = format!("地图 {}，自定义游戏 {}", if name.is_empty() { "?" } else { name },
+                       if custom.is_empty() { "无" } else { custom });
+    Some((name == "start" && custom.is_empty(), what))
 }
 
 /// 这一包说自己属于哪一局。`"0"` 和空串当作"不知道"——主菜单就是这个样子。
@@ -184,7 +198,7 @@ impl Recorder {
 /// 启动录制子系统。必须在 GSI 起来之前调用。
 pub fn init(app: &tauri::AppHandle) {
     *REC.lock().unwrap() = Some(Recorder { enabled: false, sink: None, since_flush: 0,
-                                           match_id: None, ended_at: None, sealed: None });
+                                           match_id: None, ended_at: None, sealed: None, skipped: None });
     refresh(app);
     watchdog();
 }
@@ -239,6 +253,16 @@ pub fn write(app: &tauri::AppHandle, v: &serde_json::Value) {
         if now != cur {
             r.close("换局");
         }
+    }
+    // **不是标准地图不录**（见 standard_map）。换局时上面已经收过尾了，这里的 close 只防同一局中途地图名变了
+    if let Some((false, what)) = standard_map(v) {
+        r.close("不是标准地图");
+        let key = format!("{id:?} {what}");
+        if r.skipped.as_deref() != Some(key.as_str()) {
+            logf!(Level::Info, "[record] 不录这一局（{}）：{what}", id.as_deref().unwrap_or("没有 matchid"));
+            r.skipped = Some(key);
+        }
+        return;
     }
     let post = is_post_game(v);
     // 已经因比赛结束收尾的那一局，结算期间的包不再录。**只挡 POST_GAME 的包**：
