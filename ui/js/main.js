@@ -123,6 +123,10 @@ async function onPacket(pkt) {
   // 手里的 st 还指着上一局的合并状态；新局第一包的空 items/hero 又被池子的空对象守卫挡住，
   // 不重取的话刚重置的净资产和新建的眼位会拿上一局的装备、眼位初始化
   if (info.newMatch) { pool.reset(); st = pool.update(pkt); readDotaHud(); hidden = false; checkVisionMap(); }
+  // 每局记一下是什么地图：不是标准地图的不显示也不录（match.js 的 standardMap），
+  // 万一哪个常规模式用的不是 start、被误关了，只有日志里看得出来
+  if (info.newMatch) send("info", `[match] ${info.matchid}：地图 ${st.map?.name ?? "?"}，` +
+                                  `自定义游戏 ${st.map?.customgamename || "无"}${info.standard ? "" : "——不是标准地图，不显示"}`);
   C = await loadConstants(info.modeOrDefault);
   if (!tracker || info.newMatch) tracker = new EventTracker(C);
   tracker.C = C;                       // 模式判定完成后热切常数
@@ -153,7 +157,7 @@ onDotaFront((v) => { dotaFront = v; });
 // 若等到有数据才渲染，没开 Dota 时面板根本不出现。
 const IDLE = {
   st: {},
-  info: { matchid: null, clock: null, gameState: null, inMatch: false, spectating: false,
+  info: { matchid: null, clock: null, gameState: null, inMatch: false, spectating: false, standard: false,
           myTeam: null, mode: null, modeOrDefault: "turbo", paused: false, newMatch: false },
   econ: { networth: 0, gpm: 0, xpm: 0 },
 };
