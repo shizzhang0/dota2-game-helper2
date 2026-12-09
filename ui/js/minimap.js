@@ -46,13 +46,13 @@ function killedShow(C) {
   return typeof v === "number" && v > 0 ? v : 20;
 }
 
-/** 第一次看见这个敌方眼时，旁边（PLACER_RADIUS 以内）有没有看得见的敌方英雄——有就多半是看着对面插下的，
-    知道它的准确年龄。minimap 里 (0,0) 的英雄条目是幽灵，不算 */
 /** 排眼的人离被排的眼最远信到多远（见 noteWardKills 第 3 条；实测最远 1372） */
 const KILLER_REACH = 1500;
+/** 第一次看见这个敌方眼时，旁边（PLACER_RADIUS 以内）有没有看得见的敌方英雄——有就多半是看着对面插下的，
+    知道它的准确年龄。minimap 里 (0,0) 的英雄条目是幽灵，不算。现在只给对账脚本分组用（`placed`），不影响画法 */
 const PLACER_RADIUS = 600;
 function placerNear(w, state, myTeam) {
-  if (myTeam === null) return true;          // 不知道哪边是自己，当可靠的算，不往淡里画
+  if (myTeam === null) return true;          // 不知道哪边是自己，当看见插下的算
   return objects(state).some(o => o.team !== myTeam && /hero/.test(o.unitname || "") &&
                                   !(o.xpos === 0 && o.ypos === 0) &&
                                   Math.hypot(o.xpos - w.x, o.ypos - w.y) <= PLACER_RADIUS);
@@ -356,10 +356,16 @@ export class WardTracker {
     // 17 处插了真眼、它没出现——现在 13:37 就删。十三对自视角：删 2 次都对（另一次 9052676196 30:58），
     // 反过来插眼时 150 以内的活眼 2 个都在 12 秒里被看见；漏显示、叉不变，幽灵 −252 秒。
     // 等 10 秒再判：12 秒的视野扣掉 GSI 的上报延迟
+    //
+    // **150 以内也要按实测的视野规则照得到才删**（2026-12-09）。这条规则比视野实测（12-04，wardvision.js）早一个月，
+    // 只量真实距离。按实测，迷雾是 64 码一格、从格中心量到格中心，高处和树后面照不到——真实距离 91~150 的眼，
+    // 所在的格可能在 150 的圈外；眼在高一层的台子上、或者中间隔着树，也照不出来。那几种"没出现"说明不了它没了。
+    // 距离条件照留，再加 sees()（真眼不会动，半径不扣余量），所以只会比原来删得少。地图没读到时照旧只按距离判
     for (const f of this.freshSentries) {
       if (clock - f.at < FRESH_SENTRY_SECS) continue;
       for (const [key, w] of [...this.enemy]) {
         if (w.lastSeen >= f.at || Math.hypot(w.x - f.x, w.y - f.y) > FRESH_SENTRY_SIGHT) continue;
+        if (this.vision && !this.vision.sees({ x: f.x, y: f.y, vr: FRESH_SENTRY_SIGHT }, w, 0)) continue;
         this.enemy.delete(key);
         this.dewarded.set(key, clock);
       }
