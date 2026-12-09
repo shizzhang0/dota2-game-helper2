@@ -82,12 +82,13 @@ export class WardVision {
     return c < 0 || c >= w || r < 0 || r >= h ? -16384 : heights[r * w + c];
   }
 
-  /** 单位 u（x, y, vr）能不能用普通视野看到点 p。规则见文件头，都是按游戏实测定的 */
-  sees(u, p) {
+  /** 单位 u（x, y, vr）能不能用普通视野看到点 p。规则见文件头，都是按游戏实测定的。
+      margin：视野半径扣掉多少（两包之间会走动）；不会动的视野源（刚插下的真眼，见 minimap.js「插眼的瞬时视野」）传 0 */
+  sees(u, p, margin = P.margin) {
     const ox = Math.floor(u.x / FOG) * FOG + FOG / 2, oy = Math.floor(u.y / FOG) * FOG + FOG / 2;
     const tx = Math.floor(p.x / FOG) * FOG + FOG / 2, ty = Math.floor(p.y / FOG) * FOG + FOG / 2;
     const dx = tx - ox, dy = ty - oy, d = Math.hypot(dx, dy);
-    if (d > u.vr - P.margin) return false;
+    if (d > u.vr - margin) return false;
     const hu = this.ground(ox, oy), hp = this.ground(tx, ty);
     if (hu < -1000 || hp < -1000) return false;
     // 坡上（格高不在台地那几档上）：实测对不上，不拿来判
@@ -137,7 +138,7 @@ export class WardVision {
       else if (pd) {
         if (c - pd.t0 < P.confirm) continue;
         this.pend.delete(k);
-        // 给真视的那个我方真眼 8 秒后还在报，才信"那时那里有真视"；它被排了（报的是尸体）就不算
+        // 给真视的那个我方真眼 15 秒后（P.confirm）还在报，才信"那时那里有真视"；它被排了（报的是尸体）就不算
         if (pd.src.length && !pd.src.some(key => sentries.some(s => `${s.xpos}|${s.ypos}` === key))) continue;
         out.push({ key: k, firstSeen: w.firstSeen, kind: w.kind, x: w.x, y: w.y, unsure: w.placed === false });
         continue;

@@ -331,7 +331,8 @@ for (const b of ambiguous) {
 }
 
 // ── 我方插下真眼时旁边没冒出来的敌方眼 ──
-// 活没活看插下那一刻的回放（和幽灵同一个口径）。程序现在只在 150 以内、10 秒没冒出来时删（FRESH_SENTRY_SIGHT）
+// 活没活看插下那一刻的回放（和幽灵同一个口径）。程序现在只在 150 以内（FRESH_SENTRY_SIGHT）、按实测的视野规则
+// 真眼照得到那一格（12-09 起，wards.md）、10 秒没冒出来时删
 console.log(`
 我方插下真眼时，${PROBE} 以内画着、没视野的敌方眼（之后 ${PROBE_SECS} 秒；攒证据用，见 wards.md）：`);
 if (!probes.length) console.log("  无");
