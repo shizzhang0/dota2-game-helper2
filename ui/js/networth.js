@@ -37,8 +37,13 @@ const COURIER_HANDOFF = 1500;
 /** 交货之后再等几秒才结账——东西有时晚一包才出现在物品栏 */
 const COURIER_SETTLE = 2;
 
-/** 一笔"说不清去向的支出"至少要这么多才记账。低于这个数分不清是买东西还是取样噪声。 */
+/** 一笔"说不清去向的支出"至少要这么多才**无条件**记账。日常买的消耗品用掉一次的价值都在它以下（真眼 50、粉 80、药膏和 TP 100，
+ *  价格表里最高就是 100；银月之晶吃掉后按 buff 算，奶酪 / 刷新碎片是肉山掉的），
+ *  所以"买了看得见的东西、同一包又用掉一个消耗品"凑不出这么大的差额。 */
 const SPEND_MIN = 150;
+/** 小额支出从这个数起也记账，但要这一包装备栏里没有东西被用掉（2026-12-10，见 noteSpend）。
+ *  取买得到的最便宜的东西的价：真眼、诡计之雾、血腥榴弹都是 50。 */
+const SPEND_SMALL_MIN = 50;
 
 /** 买活事件之后多久之内不记支出账。掉钱和事件不一定落在同一包。 */
 const BUYBACK_GRACE = 5;
@@ -126,6 +131,20 @@ function vanishedItems(prev, now) {
     if (n > 0) left.set(x.key, n - 1); else out.push(x);
   }
   return out;
+}
+
+/** 装备栏里有没有哪种东西比上一包少了（按名字比价值：消耗品少一次充能、整件没了都算）。
+    "钱花了、看得见的资产没多那么多"有两种来历：买的东西看不见，或者买了看得见的东西、同一包又用掉了别的。
+    后一种不是说不清的支出，靠这个分开（见 noteSpend 的小额支出） */
+function slotUsed(prev, now) {
+  const by = (list) => {
+    const m = new Map();
+    for (const x of list || []) { const n = x.key.split("|")[0]; m.set(n, (m.get(n) || 0) + x.cost); }
+    return m;
+  };
+  const a = by(prev), b = by(now);
+  for (const [n, v] of a) if ((b.get(n) || 0) < v) return true;
+  return false;
 }
 
 function vanished(prev, now) {
@@ -364,12 +383,15 @@ export class EconTracker {
     this.wardsMovedFromStash = 0;   // 这一包平移了多少，在途那边要把它从 lost 里扣掉
     this.wardsMovedFromSlot = 0;    // 同上，装备栏那一份：在途那边要把它加回 gained（架子变形时为负）
     this.pendingSentries = [];      // 看不见眼架时买的真眼，等眼架出现再并进去：{ v, at }
+    this.guessedSentries = [];      // 按金额认进眼架的真眼（没亲眼看见眼）：{ v, at }。TP 送到时可能要退回，见 update() 的 TP 到货
+    this.usedNow = false;           // 这一包装备栏里有东西被用掉（或用了 TP），见 slotUsed
     this.prevDispenser = false;
     this.prevLooseWards = 0;
     this.dispLastInStash = false;   // 眼架最后一次看见时是不是只在储藏处（从那儿消失 = 被信使拿走）
     this.prevGold = null;           // 上一包的金钱，用来把"卖出"和"被信使取走"分开
     this.prevEarned = null;         // 上一包的分项进账合计，见 update() 里"同一包的进账先扣出来"
     this.sellTol = SELL_TOL_RAW;    // 这一包判卖出用的容差：进账扣得掉用 SELL_TOL，扣不掉用 SELL_TOL_RAW
+    this.earnedKnown = false;       // 这一包的分项进账字段齐不齐（扣不扣得掉同包进账）；小额支出只在扣得掉时记
     this.picked = [];               // 被信使从储藏处取走的东西 { key, cost, at }：在途账只记金额，这里记是什么
     this.courierD = null;           // 自己的信使离英雄多远（上一包），见 noteCourier
     this.courierCloser = false;     // 上一包是不是在靠近
@@ -828,6 +850,7 @@ export class EconTracker {
     }
     this.prevEarned = earned;
     this.sellTol = earned === null ? SELL_TOL_RAW : SELL_TOL;
+    this.earnedKnown = earned !== null;
     const goldBefore = this.prevGold;   // 下面会把 prevGold 覆盖掉，noteSpend 要的是这个
     const died = this.noteDeaths(state.player);
     // 这一包花掉、却没变成看得见的装备的钱。prevSlot/prevStash 下面会被覆盖，先算好
@@ -983,8 +1006,28 @@ export class EconTracker {
           const v = this.transit[i].v;
           if (v > 0 && v <= left && v % cost === 0) { this.transit.splice(i, 1); left -= v; }
         }
+        // **在途账里没有这张 TP，那买它的钱当初可能被认成了真眼**（2026-12-10）。拿着眼架在外面买 TP，东西直接上了信使、
+        // 哪儿都看不见，形状和"买了两个真眼进架子"一模一样（付 100、看得见的东西没多），当时只能认成真眼；
+        // 现在 TP 送到了，noteTp 又按自购记 100，同一笔钱算两遍，一直到架子插空才对回来。
+        // 9116384688（破晓辰星）9:04 买、9:40 送到、11:02 插空，多 100 共 81 秒。
+        // 这时把期限内那笔"按金额认出来的真眼"从估值里退掉。条件都是硬的：这一包没花钱（不是当场在商店买的）、
+        // 支出账是空的（否则这张 TP 的钱记在那边，noteSpend 会按到货销掉）、那笔金额正好是 TP 价的整数倍且不超过到手张数。
+        // 回放十人复算触发 6 次（5 局）全帮忙、0 次帮倒忙，平均|差| 11.63 → 11.57；
+        // 二十四对自视角只有破晓辰星这一次，那 81 秒对上了，另多 1 秒抖动
+        this.guessedSentries = this.guessedSentries.filter(g => clock - g.at < this.ttl);
+        if (left > 0 && !this.spend.length && goldBefore !== null && goldBefore - gold < cost / 2) {
+          for (let i = this.guessedSentries.length - 1; i >= 0 && left > 0; i--) {
+            const v = this.guessedSentries[i].v;
+            if (v <= left && v % cost === 0) {
+              this.dispenserValue = Math.max(0, this.dispenserValue - v);
+              this.guessedSentries.splice(i, 1);
+              left -= v;
+            }
+          }
+        }
       }
     }
+    this.usedNow = tpUp < 0 || slotUsed(this.prevSlotItems, slotItems);
     this.prevSlot = slot;
     this.prevStash = stash;
     this.prevStashItems = stashItems;
@@ -1069,6 +1112,20 @@ export class EconTracker {
     const appeared = appearedValue(names, prevNames);
     const missing = spent - Math.max(appeared, got, 0);
     if (spent >= SPEND_MIN && missing >= SPEND_MIN) this.spend.push({ v: missing, at: clock });
+    // **小额支出也记账**（2026-12-10）。在外面买吃树（90）、粉（80）、TP（100）、一两个真眼，东西直接上信使，
+    // 送到之前一直少这么多；二十四对自视角里 10 秒上下的偏差段大半是它。原先 150 以下一律不记，
+    // 是因为花掉的钱里混着同包进账、量不准（见 design/networth.md「所以 150 是个经验值」）；
+    // 同包进账先扣出来之后（update() 开头），量到的就是标价本身，那条理由没有了。
+    // 多一个条件：**这一包装备栏里没有东西被用掉**。"买了看得见的东西、同一包又用掉一个消耗品"
+    // （用掉诡计之雾的同一包又买一个）也是"钱花了、资产没多"，那不是说不清的支出。
+    // 直接把 SPEND_MIN 降到 50 在回放十人复算里是变差的（11.63 → 12.00），差就差在这个条件和大额条目的零头。
+    // 二十四对自视角：变好 48 段、变差 3 段（各 1 秒），平均|差| 12.45 → 11.30；
+    // 回放十人复算 11.63 → 11.10，≥10 秒的段变好 138、变差 34——变差的是东西送到当场用掉、回放两秒一包里
+    // 一帧都没出现过，这笔账多挂到下一次到货；自视角抽成两秒一包能复现，一秒一包时没有。
+    // 分项进账字段缺了（扣不掉同包进账）就不记：那时量到的钱还是不准的，退回原来的 150
+    else if (this.earnedKnown && missing >= SPEND_SMALL_MIN && missing < SPEND_MIN && !this.usedNow) {
+      this.spend.push({ v: missing, at: clock, small: true });
+    }
     out.networth = out.networth - ledger + this.spend.reduce((a, t) => a + t.v, 0);
   }
 
@@ -1083,6 +1140,7 @@ export class EconTracker {
    *
    * 判据用建账门槛本身：条目建起来时至少 `SPEND_MIN`，被交付到只剩这个数以下，
    * 说明东西已经到了，**剩下的是估算误差，不是还在路上的东西**。
+   * 小额条目（`small`）同理，用它自己的门槛 `SPEND_SMALL_MIN`。
    */
   deliverSpend(value) {
     for (const t of this.spend) {
@@ -1090,7 +1148,7 @@ export class EconTracker {
       t.v -= d; value -= d;
       if (value <= 0) break;
     }
-    this.spend = this.spend.filter(t => t.v >= SPEND_MIN);
+    this.spend = this.spend.filter(t => t.v >= (t.small ? SPEND_SMALL_MIN : SPEND_MIN));
   }
 
   /**
@@ -1239,6 +1297,7 @@ export class EconTracker {
       return;
     }
     this.dispenserValue += v;
+    this.guessedSentries.push({ v, at: clock });
   }
 
   /** 自己的信使交完货了，这一趟带来、却没在物品栏里出现的消耗品是到手就用掉了，从在途账划掉（2026-11-22）。
