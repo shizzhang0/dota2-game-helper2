@@ -23,6 +23,11 @@ import sys
 from datetime import date
 from pathlib import Path
 
+# 输出被管道接走时（`| tail`、重定向到文件）Windows 上 stdout 不是 UTF-8，中文一打就报 UnicodeEncodeError；同 map_dump.py
+for _s in (sys.stdout, sys.stderr):
+    if hasattr(_s, "reconfigure"):
+        _s.reconfigure(encoding="utf-8")
+
 ROOT = Path(__file__).resolve().parent.parent
 CONSTANTS = ROOT / "constants"
 READMES = [ROOT / "README.md", ROOT / "README.zh-CN.md"]
