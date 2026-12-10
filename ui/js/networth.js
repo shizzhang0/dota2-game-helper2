@@ -44,7 +44,29 @@ const SPEND_MIN = 150;
 const BUYBACK_GRACE = 5;
 
 const DISPENSER_GRACE = 20;   // 秒：眼架被信使拿着时 GSI 看不见它，别急着把价值清零
-const SELL_TOL = 20;      // 金：判"卖出"时允许的偏差，主要用来吸收同一包里的被动收入
+/** 金：判"卖出 / 退款"时金钱涨幅允许偏离多少。
+ *  同一包的分项进账已经先扣掉了（见 update() 里"同一包的进账先扣出来"），剩下的只有半价取整的零头，留 2。
+ *  2026-12-10 之前是 20，用来吸收同包的被动工资；进账扣掉之后还留 20，"信使取走一张 TP + 同包一笔分项里没有的补刀钱"
+ *  会被凑成半价卖出（9114461978 19:07：取走 100、同包多出 70）。0 / 2 / 5 在二十四对上逐段相同，10 / 20 略差 */
+const SELL_TOL = 2;
+/** 分项进账字段缺了（扣不了）时退回原来的 20：那时金钱涨幅里还带着工资 */
+const SELL_TOL_RAW = 20;
+/**
+ * GSI 按来源分开报的累计进账，**和 `gold` 同一包到**：人头（含助攻）、补刀、召唤物击杀、被动工资。
+ * `gold_from_shared` 是人头那一项里的一部分（助攻分到的），不能再加一遍。
+ * 不在这四项里的进账：正补数涨了而补刀分项没涨的那些（约六成，推测是野怪和建筑）、神符。
+ */
+const EARNED_FIELDS = ["gold_from_hero_kills", "gold_from_creep_kills", "gold_from_summon_kills", "gold_from_income"];
+/** 四项累计进账之和；缺任何一项返回 null（调用方照旧只看金钱差） */
+function earnedSum(player) {
+  let sum = 0;
+  for (const k of EARNED_FIELDS) {
+    const v = player?.[k];
+    if (typeof v !== "number") return null;
+    sum += v;
+  }
+  return sum;
+}
 /** 秒：卖出的退款最多比"储藏处少了东西"晚到多久。见 update() 里"退款晚到"那段。 */
 const SALE_LAG = 5;
 /** 金：退款晚到那条只认这个数以上的在途账，理由同 PART_SOLD_MIN。 */
@@ -63,9 +85,9 @@ const UNDO_WINDOW = 10;
  * 反而少算。被动收入每包才 +2，而这个信号是几百金，分得很开——
  * 传送卷轴那 100 被噪声淹掉正是反例。
  */
-function soldFromStash(lost, dGold) {
+function soldFromStash(lost, dGold, tol = SELL_TOL) {
   if (!(dGold > 0)) return false;
-  return Math.abs(dGold - lost) <= SELL_TOL || Math.abs(dGold - lost / 2) <= SELL_TOL;
+  return Math.abs(dGold - lost) <= tol || Math.abs(dGold - lost / 2) <= tol;
 }
 
 /**
@@ -81,13 +103,13 @@ function soldFromStash(lost, dGold) {
  * 离药水半价 30 只差 16，落在 ±20 里就被当成卖掉了。和"放宽容差"那次是同一类误判。
  */
 const PART_SOLD_MIN = 200;
-function soldPart(gone, dGold) {
+function soldPart(gone, dGold, tol = SELL_TOL) {
   if (!(dGold > 0) || gone.length < 2 || gone.length > 6) return 0;
   let best = 0;
   for (let mask = 1; mask < (1 << gone.length) - 1; mask++) {
     let s = 0;
     for (let i = 0; i < gone.length; i++) if (mask & (1 << i)) s += gone[i];
-    if (s >= PART_SOLD_MIN && s > best && soldFromStash(s, dGold)) best = s;
+    if (s >= PART_SOLD_MIN && s > best && soldFromStash(s, dGold, tol)) best = s;
   }
   return best;
 }
@@ -346,6 +368,8 @@ export class EconTracker {
     this.prevLooseWards = 0;
     this.dispLastInStash = false;   // 眼架最后一次看见时是不是只在储藏处（从那儿消失 = 被信使拿走）
     this.prevGold = null;           // 上一包的金钱，用来把"卖出"和"被信使取走"分开
+    this.prevEarned = null;         // 上一包的分项进账合计，见 update() 里"同一包的进账先扣出来"
+    this.sellTol = SELL_TOL_RAW;    // 这一包判卖出用的容差：进账扣得掉用 SELL_TOL，扣不掉用 SELL_TOL_RAW
     this.picked = [];               // 被信使从储藏处取走的东西 { key, cost, at }：在途账只记金额，这里记是什么
     this.courierD = null;           // 自己的信使离英雄多远（上一包），见 noteCourier
     this.courierCloser = false;     // 上一包是不是在靠近
@@ -788,6 +812,22 @@ export class EconTracker {
     this.ttl = C.courierTransitSecs ?? TRANSIT_TTL;
     if (dispenser) this.dispLastInStash = !dispenserOnHero;
     const gold = (state.player || {}).gold ?? 0;
+    // **同一包的进账先扣出来**（2026-12-10）。下面所有"这一包花了多少 / 多出多少"都是拿金钱和上一包比，
+    // 同一包里又有进账就会把花销盖住：9111959942（沙王）22:46 买 1700 的月神头冠，同一包人头钱进了 1434，
+    // 金钱只降 266，东西又直接上了信使——少算 1434 一直到送到。
+    // GSI 另有按来源分开的累计进账（EARNED_FIELDS），这一包涨了多少就是这一包进了多少，
+    // 把它先加到"上一包的金钱"上，后面的差值就都是扣掉进账之后的净值，别处一行不用动。
+    //
+    // 这四项只是进账的一部分（野怪、建筑、神符不在里面），所以算出来的花销是**下限**，只会比原来更接近。
+    // 和金钱同包到、不滞后：二十四份自视角 31883 包里，"同一包既花钱又有分项进账、只多出一件有标价的东西"的 141 包，
+    // 这样算出的花销和标价差 2 以内的 135 包，其余 6 包都是算少了；原来的算法一包都对不上，平均少算 356。
+    // 评估见 design/networth.md「同一包的进账先扣出来」
+    const earned = earnedSum(state.player);
+    if (this.prevGold !== null && earned !== null && this.prevEarned !== null && earned > this.prevEarned) {
+      this.prevGold += earned - this.prevEarned;
+    }
+    this.prevEarned = earned;
+    this.sellTol = earned === null ? SELL_TOL_RAW : SELL_TOL;
     const goldBefore = this.prevGold;   // 下面会把 prevGold 覆盖掉，noteSpend 要的是这个
     const died = this.noteDeaths(state.player);
     // 这一包花掉、却没变成看得见的装备的钱。prevSlot/prevStash 下面会被覆盖，先算好
@@ -804,9 +844,14 @@ export class EconTracker {
     // 只认眼以外的东西少了：储藏处里的散装眼当场并成眼架，长得也是"储藏处少了东西"，那不是信使来过
     this.stashPickedNow = this.prevStash !== null && stash < this.prevStash
       && vanishedItems(this.prevStashItems || [], stashItems).some(x => !isWard(x.key));
+    // **TP 用掉不算资产减少**（2026-12-10）：传送槽少一张是用掉了，没有钱进出，不能拿去抵这一包买的东西。
+    // 原先 `+ tpUp` 带着符号：同一包里用掉一张 TP（−100）又买了件 100 以上的东西，"花掉的钱"比"资产多出来的"
+    // 正好多 100，被认成又买了两个真眼。9099743625（宙斯）8:51 用掉 TP 的同一包买了两个真眼进储藏处，
+    // 多记两个待定的真眼，8:58 眼架送到时并进估值，多 100 挂到 9:19。只对 TP 这一项取正：装备栏、储藏处那两项的负数是合成吃掉配件、卖出，
+    // 那些要留着抵（三项都取正试过，变差，见 backlog 的 (b)）
     this.noteDispenser(prices, wards, wardsStash, dispenser, placedSentries, clock,
                        goldBefore === null ? 0 : goldBefore - gold,
-                       (slot - (this.prevSlot ?? slot)) + (stash - (this.prevStash ?? stash)) + tpUp,
+                       (slot - (this.prevSlot ?? slot)) + (stash - (this.prevStash ?? stash)) + Math.max(0, tpUp),
                        died, looseWards);
     // **眼的钱还记在在途账上，就转进眼架**（2026-11-07）。储藏处的眼被信使取走记了在途，在信使身上和假眼合成眼架，
     // 送到时架子估值是 0、钱还在在途账里——之后插真眼扣不到（插眼只扣架子估值），在途 90 秒过期时又整笔丢掉。
@@ -876,12 +921,12 @@ export class EconTracker {
       if (dGold > 0) {
         const i = this.transit.findIndex(t => t.n < this.pkt && clock - t.at <= SALE_LAG
                                               && t.v >= LATE_SALE_MIN
-                                              && Math.abs(dGold - t.v) <= SELL_TOL);
+                                              && Math.abs(dGold - t.v) <= this.sellTol);
         if (i >= 0) this.transit.splice(i, 1);
       }
-      if (lost > 0 && gained < lost && !soldFromStash(lost, dGold)) {
+      if (lost > 0 && gained < lost && !soldFromStash(lost, dGold, this.sellTol)) {
         // 同一包里卖掉一部分、另一部分被取走：卖掉的那部分不进在途账
-        const sold = soldPart(vanished(this.prevStashItems || [], stashItems), dGold);
+        const sold = soldPart(vanished(this.prevStashItems || [], stashItems), dGold, this.sellTol);
         const v = lost - sold - Math.max(0, gained);
         if (v > 0) this.transit.push({ v, at: clock, n: this.pkt });
         if (v > 0) {
@@ -1007,7 +1052,7 @@ export class EconTracker {
     // 触发 2 次、都对，零误判
     const gain = gold - goldBefore;
     if (gain >= LATE_SALE_MIN && !this.incomeNow) {
-      const i = this.spend.findIndex(t => clock - t.at <= UNDO_WINDOW && Math.abs(gain - t.v) <= SELL_TOL);
+      const i = this.spend.findIndex(t => clock - t.at <= UNDO_WINDOW && Math.abs(gain - t.v) <= this.sellTol);
       if (i >= 0) { this.undone.push({ at: clock, v: this.spend[i].v }); this.spend.splice(i, 1); }
     }
 

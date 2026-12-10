@@ -28,6 +28,9 @@
                           队友和敌方的东西会全算成自己的
     player.gold           networth.js
     player.gold_from_income  match.js 判普通局还是快速组队
+    player.gold_from_hero_kills / gold_from_creep_kills / gold_from_summon_kills
+                          和 gold_from_income 一起：networth.js 把同一包的进账先扣出来（earnedSum），
+                          四项缺一项它就退回只看金钱差——裁掉的话对账闸门会看到裁剪前后净资产不一样
     player.gpm / xpm      networth.js
     player.deaths         networth.js：TP 自购/白送的判据，以及支出账和眼架
                           两处"掉钱不等于花钱"的挡板。**比 hero.alive 早一包**
@@ -55,7 +58,8 @@ for _s in (sys.stdout, sys.stderr):
 ROOT = Path(__file__).resolve().parent.parent
 
 MAP_KEYS = ("matchid", "clock_time", "game_state", "paused")
-PLAYER_KEYS = ("team_name", "team_slot", "gold", "gold_from_income", "gpm", "xpm", "deaths")
+PLAYER_KEYS = ("team_name", "team_slot", "gold", "gold_from_income", "gold_from_hero_kills",
+               "gold_from_creep_kills", "gold_from_summon_kills", "gpm", "xpm", "deaths")
 HERO_KEYS = ("alive", "aghanims_shard", "permanent_buffs", "xpos", "ypos")
 # networth.js 只读这三个；purchaser 用来认"谁买的"
 ITEM_KEYS = ("name", "charges", "purchaser")
