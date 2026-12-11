@@ -96,7 +96,8 @@ function isMenu(pkt) {
          && (Object.keys(p).length === 0 || p.activity === "menu");
 }
 
-/** 把自己打的录制按 main.js 的顺序喂一遍，每包回调一次 onFrame({ pkt, st, info, econ, wards, tracker })。
+/** 把自己打的录制按 main.js 的顺序喂一遍，每包回调一次 onFrame({ pkt, st, info, C, econ, econTracker, wards, tracker })。
+    econ 是这一包算出来的结果（覆盖层显示的那个），econTracker 是 EconTracker 本身——要看它的账本（支出账、眼架估值）时用。
     几份录制按顺序连着喂，中间不重置——和程序一直开着、Dota 崩了重连是同一个情形。 */
 export async function runSelf(recordings, onFrame, { vision = VISION_MAP } = {}) {
   const towers = await loadTowers(), prices = await loadPrices();
@@ -119,7 +120,7 @@ export async function runSelf(recordings, onFrame, { vision = VISION_MAP } = {})
                      && last.info.matchid === info.matchid;
       const e = frozen ? last.econ : econ.update(st, prices, C, info.clock, wards.newOwnSentries);
       last = { info, econ: e };
-      onFrame({ pkt, st, info, C, econ: e, wards, tracker });
+      onFrame({ pkt, st, info, C, econ: e, econTracker: econ, wards, tracker });
     }
   }
 }
