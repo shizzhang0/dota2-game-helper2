@@ -58,12 +58,32 @@ function placerNear(w, state, myTeam) {
                                   Math.hypot(o.xpos - w.x, o.ypos - w.y) <= PLACER_RADIUS);
 }
 
-/** 眼是不是插在自己英雄脚下。hero.xpos/ypos 与 minimap 用的是同一套世界坐标。 */
+/** 刚出现的己方真眼是不是自己插的——净资产拿它扣眼架库存（networth.js 的 noteDispenser）。
+ *  minimap 的眼条目只有 team、没有玩家 id，也没有"插眼"事件，只能靠位置猜。hero.xpos/ypos 与 minimap 是同一套世界坐标。
+ *   · 离自己 PLACE_RADIUS 以外：不是。施法距离 500，再加一包里英雄能走的位移，取 1000
+ *   · 自己还在施法距离里：算自己的。这时旁边就算站着队友也分不出来
+ *   · **自己已经在施法距离以外、却有队友在施法距离以内：算队友的**（2026-12-11）。自己要插完再走开才会在 500 以外，
+ *     而那个队友此刻就站在够得着的地方。9132685856（不朽尸王）16:30 马格纳斯在 292 外插了一个、自己在 711 外，
+ *     眼架被错扣 50；9096778683（冰女）5:54 龙骑 222、自己 561，少 50 挂了近三分钟。
+ *     二十六对自视角：我方新真眼 487 个，自己插的 137 个里 130 个出现时离自己不到 500、最远 751，这条没有误判一次；
+ *     队友插在自己 1000 以内、当时眼架有估值被错扣的 5 次里修掉 2 次（另外 3 次：两次自己就在施法距离里，
+ *     一次队友在 602）。净资产平均|差| 10.68 → 10.44，变好 4 段 186 秒，变差 2 段各 1 秒。
+ *     二十八份回放把每个人轮流当"自己"（967 个认得出谁插的真眼，约两秒一包、人走得更远）：别人插的认成自己 686 → 322，
+ *     自己插的漏认 0.5% → 3.7%；自己打时一秒一包，出现时已走出 500 的只占 5%（回放 20%）。
+ *     **试过没采用**：把 1000 收到 800（只多修一次，800 是看了数据挑的，离自己插的最远那次只差 49）；
+ *     只认离眼最近的人（自己插的 137 次里会漏 14 次）。见 design/networth.md「队友插在旁边的」 */
 const PLACE_RADIUS = 1000;
-function nearMe(state, w) {
+/** 真眼、假眼、眼架的施法距离（游戏 items.txt 的 AbilityCastRange） */
+const WARD_CAST_RANGE = 500;
+function placedByMe(state, w, myTeam) {
   const h = state.hero;
   if (!h || typeof h.xpos !== "number" || typeof h.ypos !== "number") return false;
-  return Math.hypot(w.x - h.xpos, w.y - h.ypos) <= PLACE_RADIUS;
+  const d = Math.hypot(w.x - h.xpos, w.y - h.ypos);
+  if (d > PLACE_RADIUS) return false;
+  if (d <= WARD_CAST_RANGE) return true;
+  // 同名的是自己的幻象，不算队友
+  return !objects(state).some(o => o.team === myTeam && /^npc_dota_hero_/.test(o.unitname || "") && o.unitname !== h.name &&
+                                   Math.hypot(o.xpos - w.x, o.ypos - w.y) <= WARD_CAST_RANGE);
 }
 
 /** 这个敌方眼旁边有没有我方真视的来源：我方真眼（照射 1050，放宽到 1250），
@@ -296,12 +316,9 @@ export class WardTracker {
           // 本局第一包里就存在的眼，插放时间未知，倒计时显示为未知
           this.own.set(w.key, { x: w.x, y: w.y, kind: w.kind,
                                 firstSeen: this.joined ? clock : null });
-          // 刚插下的己方真眼，且**插在自己英雄脚下**——净资产拿它扣眼架库存。
-          // minimap 的眼条目只有 team、没有玩家 id，也没有"插眼"事件，
-          // 所以队友的眼只能靠距离排除：施法距离 500，再加一包的位移（移速约 300），
-          // 取 1000。
-          // 见 design/networth.md 的眼架一节。
-          if (this.joined && w.kind === "sentry" && nearMe(state, w)) this.newOwnSentries++;
+          // 刚插下的己方真眼，且**看位置是自己插的**——净资产拿它扣眼架库存。判法见 placedByMe，
+          // 来历见 design/networth.md 的眼架一节
+          if (this.joined && w.kind === "sentry" && placedByMe(state, w, info.myTeam)) this.newOwnSentries++;
           if (this.joined && w.kind === "sentry") this.freshSentries.push({ x: w.x, y: w.y, at: clock });
         }
       } else {
