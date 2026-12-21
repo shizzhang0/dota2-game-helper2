@@ -139,7 +139,8 @@ If it's in your way, press `Ctrl+Alt+F11` — no need to leave the game. It show
 itself at the start of the next match.
 
 It stays hidden while spectating or watching replays: GSI sends everyone's data then, which
-would make net worth and buyback wrong.
+would make net worth and buyback wrong. Non-standard maps (events, Arcade custom games, hero
+demo, tutorials) are hidden and skipped from recording as well.
 
 ### Settings
 
