@@ -18,6 +18,7 @@
 白名单的每一条都对得上一个消费者，改 UI 时这张表要跟着改：
 
     map.matchid           match.js 切分对局（**会被替换成假值**，见下）
+    map.name              match.js 的 standardMap 判是不是标准地图（必须是 "start"）
     map.clock_time        timers.js 全部倒计时的基准
     map.game_state        match.js 判 inMatch
     map.paused            match.js
@@ -57,7 +58,7 @@ for _s in (sys.stdout, sys.stderr):
 
 ROOT = Path(__file__).resolve().parent.parent
 
-MAP_KEYS = ("matchid", "clock_time", "game_state", "paused")
+MAP_KEYS = ("matchid", "name", "clock_time", "game_state", "paused")
 PLAYER_KEYS = ("team_name", "team_slot", "gold", "gold_from_income", "gold_from_hero_kills",
                "gold_from_creep_kills", "gold_from_summon_kills", "gpm", "xpm", "deaths")
 HERO_KEYS = ("alive", "aghanims_shard", "permanent_buffs", "xpos", "ypos")
