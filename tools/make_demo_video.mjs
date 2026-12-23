@@ -131,12 +131,31 @@ function nameBoxes(b) {
     const bar = bars.find(r => Math.abs(r.y0 - g.y0) <= 2 && g.x0 - r.xr <= 40 && g.x0 >= r.x0);
     if (bar) bar.xr = Math.max(bar.xr, g.x0); else bars.push({ x0: g.x0, xr: g.x0, y0: g.y0 });
   }
-  // 名字居中在整条血条上方，最长的（17 位数字那种）从左端往左伸出 20 多像素
-  return bars.map(r => {
+  // 名字居中在整条血条上方，最长的（17 位数字那种）从左端往左伸出 20 多像素；
+  // 回放里鼠标划过英雄（包括自己）时，血条更上方还会弹出深底白字的悬停提示框（第一行是玩家昵称），一并检查
+  const out = [];
+  for (const r of bars) {
     const box = [r.x0 - 32, r.y0 - 19, r.x0 + 120, r.y0 - 1];
     const own = barRed(b, r) > OWN_R;
-    return { box, own, text: !own && brightShare(b, box) >= TEXT_MIN && edgeShare(b, box) >= EDGE_MIN };
-  });
+    out.push({ box, own, text: !own && brightShare(b, box) >= TEXT_MIN && edgeShare(b, box) >= EDGE_MIN });
+    const tip = [r.x0 - 20, r.y0 - 56, r.x0 + 104, r.y0 - 14];
+    if (hoverTip(b, tip)) out.push({ box: tip, own, text: true });
+  }
+  return out;
+}
+
+/** 回放里鼠标悬停在英雄上弹出的深底白字提示框：有足够深色底 + 中性亮白字 + 清晰字边 */
+function hoverTip(b, box) {
+  const [x0, y0, x1, y1] = clip(box);
+  if (x1 - x0 < 20 || y1 - y0 < 15) return false;
+  let n = 0, dark = 0, white = 0;
+  for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+    const i = (y * W + x) * 3, r = b[i], g = b[i + 1], bl = b[i + 2];
+    n++;
+    if (r < 75 && g < 75 && bl < 75) dark++;
+    else if (r > 170 && g > 170 && bl > 170 && Math.max(r, g, bl) - Math.min(r, g, bl) < 35) white++;
+  }
+  return dark / n >= 0.35 && white / n >= 0.008 && edgeShare(b, box) >= 0.02;
 }
 
 /** 血条最左边一截里填充色的平均红分量（只算 green() 认的像素，空血的部分不算） */
