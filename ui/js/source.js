@@ -37,7 +37,9 @@ export function connectSource(onPacket) {
   }
   const file = qs.get("file");
   // SSE 这条也用相对路径，理由同 fetchConstant
-  const url = `stream?speed=${qs.get("speed") || "8"}` + (file ? `&file=${file}` : "");
+  const sp = new URLSearchParams({ speed: qs.get("speed") || "8" });
+  if (file) sp.set("file", file);
+  const url = `stream?${sp}`;
   const es = new EventSource(url);
   es.onmessage = (m) => onPacket(JSON.parse(m.data));
 }
@@ -88,9 +90,12 @@ async function replayFile(url, onPacket, speed, loop) {
   // 不清的话时钟倒回去，眼位那边按"换局"把记住的敌方眼全清掉，第二圈起地图就是空的
   const warmup = async () => {
     window.HELPER2_WARMING = true;
-    await onPacket({ map: { matchid: "demo-restart" } });
-    for (let k = 0; k < warm; k++) await onPacket(packets[k]);
-    window.HELPER2_WARMING = false;
+    try {
+      await onPacket({ map: { matchid: "demo-restart" } });
+      for (let k = 0; k < warm; k++) await onPacket(packets[k]);
+    } finally {
+      window.HELPER2_WARMING = false;
+    }
   };
   let i = warm;
   await warmup();
@@ -127,11 +132,14 @@ function followVideo(video, clock0, packets, warm, warmup, onPacket) {
   setInterval(async () => {
     if (busy) return;   // 预热要好几百包，喂完之前不重入
     busy = true;
-    const t = video.currentTime;
-    if (t < lastT) { i = warm; await warmup(); }
-    lastT = t;
-    while (i < packets.length && !(packets[i]?.map?.clock_time > clock0 + t)) await onPacket(packets[i++]);
-    busy = false;
+    try {
+      const t = video.currentTime;
+      if (t < lastT) { i = warm; await warmup(); }
+      lastT = t;
+      while (i < packets.length && !(packets[i]?.map?.clock_time > clock0 + t)) await onPacket(packets[i++]);
+    } finally {
+      busy = false;
+    }
   }, 50);
 }
 

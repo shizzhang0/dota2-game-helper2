@@ -106,9 +106,10 @@ export async function runSelf(recordings, onFrame, { vision = VISION_MAP } = {})
   for (const { packets } of recordings) {
     for (const pkt of packets) {
       if (isMenu(pkt)) continue;
-      let st = pool.update(pkt);
+      const nextId = pkt.map?.matchid;
+      if (nextId && nextId !== match.matchid) pool.reset();
+      const st = pool.update(pkt);
       const info = match.update(st);
-      if (info.newMatch) { pool.reset(); st = pool.update(pkt); }
       const C = await loadConstants(info.modeOrDefault);
       if (!tracker || info.newMatch) tracker = new EventTracker(C);
       tracker.C = C; tracker.update(pkt, st, info);

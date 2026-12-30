@@ -88,19 +88,47 @@ export function isInstalled() {
   return installedOnce;
 }
 
+/** 一键更新的安装状态（模块级单飞，切语言重建卡片时自动恢复禁用态与进度文案）。 */
+let install = { state: "idle", downloaded: 0, total: null, error: null };
+const installListeners = new Set();
+function emitInstall(next) {
+  install = next;
+  for (const cb of installListeners) cb(install);
+}
+export function installState() { return install; }
+export function onInstall(cb) { installListeners.add(cb); return () => installListeners.delete(cb); }
+
 /** 一键更新：下载、验签、静默安装，装完程序自己重启。`onProgress(下载字节, 总字节|null)`。
     成功时程序在安装器启动那一刻就退出了，这个 Promise 不会 resolve；
-    resolve 了就是失败，值是错误信息（"none" = latest.json 里没有更新的版本）。 */
+    resolve 了就是失败，值是错误信息（"none" = latest.json 里没有更新的版本，"busy" = 已在安装）。 */
 export async function installUpdate(onProgress) {
+  if (install.state === "downloading" || install.state === "installing") return "busy";
+  emitInstall({ state: "downloading", downloaded: 0, total: null, error: null });
   const ev = window.__TAURI__.event;
-  const off = await ev.listen("update-progress", (e) => onProgress?.(e.payload.downloaded, e.payload.total));
+  let off = null;
   try {
+    off = await ev.listen("update-progress", (e) => {
+      const got = e.payload.downloaded, total = e.payload.total;
+      const state = got >= (total || Infinity) ? "installing" : "downloading";
+      emitInstall({ state, downloaded: got, total, error: null });
+      onProgress?.(got, total);
+    });
     await window.__TAURI__.core.invoke("update_install");
-    return "unknown";
+    const err = "unknown";
+    emitInstall({ state: "failed", downloaded: 0, total: null, error: err });
+    return err;
   } catch (e) {
-    return String(e);
+    const err = String(e);
+    if (err === "busy") {
+      // 前端重载后 Rust 侧仍在安装时，避免 UI 滞留在无事件监听的孤儿 downloading 态
+      emitInstall({ state: "idle", downloaded: 0, total: null, error: null });
+    } else {
+      emitInstall({ state: "failed", downloaded: 0, total: null, error: err });
+      window.__TAURI__.core.invoke("log_front", { level: "warn", msg: `[update] ${err}` }).catch(() => {});
+    }
+    return err;
   } finally {
-    off();
+    off?.();
   }
 }
 

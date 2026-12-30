@@ -23,13 +23,16 @@ export class EventTracker {
   }
   update(packet, state, info) {
     const now = info.clock;
+    // 时钟未就绪时不要提前处理事件，否则 seen 会把事件吞掉，后续有效包重复推它时再也进不来
+    if (now === null) return;
     // 时钟倒流 = 换局/重开，旧状态全部作废（否则会算出超过冷却上限的剩余时间）
-    if (this.lastClock !== null && now !== null && now < this.lastClock - 5) this.reset();
-    if (now !== null) this.lastClock = now;
+    if (this.lastClock !== null && now < this.lastClock - 5) this.reset();
+    this.lastClock = now;
     for (const ev of packet.events || []) {
       if (ev.event_type !== "generic_event") continue;
       let j; try { j = JSON.parse(ev.data); } catch { continue; }
-      const key = j.type + "|" + j.time;
+      if (j.type !== "CHAT_MESSAGE_GLYPH_USED" && j.type !== "CHAT_MESSAGE_BUYBACK") continue;
+      const key = `${j.type}|${j.time}|${j.playerid1}`;
       if (this.seen.has(key)) continue;
       this.seen.add(key);
       this.handle(j, now);

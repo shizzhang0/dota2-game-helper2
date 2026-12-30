@@ -80,3 +80,18 @@ pub fn dota_hud() -> Value {
     logf!(Level::Info, "[dotacfg] {out}");
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_kv_flag_and_num() {
+        let txt = "\"convars\"\n{\n\t\"dota_hud_extra_large_minimap\"\t\t\"true\"\n\t\"dota_hud_flip\"\t\t\"0\"\n\t\"dota_minimap_position_option\"\t\t\"1\"\n\t\"setting.defaultres\"\t\t\"2560\"\n}\n";
+        assert_eq!(flag(txt, "dota_hud_extra_large_minimap"), Some(true));
+        assert_eq!(flag(txt, "dota_hud_flip"), Some(false));
+        assert_eq!(num(txt, "dota_minimap_position_option"), Some(1));
+        assert_eq!(num(txt, "setting.defaultres"), Some(2560));
+        assert_eq!(kv(txt, "missing_key"), None);
+    }
+}

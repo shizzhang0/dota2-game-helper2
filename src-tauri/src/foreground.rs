@@ -89,6 +89,11 @@ pub fn spawn(app: AppHandle) {
             if cur != Some(now) {
                 cur = Some(now);
                 DOTA_FRONT.store(now, Ordering::Relaxed);
+                if now {
+                    // 切回 Dota 时同步一次主屏尺寸（适配运行期切换分辨率或缩放；无变化时为空操作）
+                    let a = app.clone();
+                    let _ = app.run_on_main_thread(move || crate::sync_overlay_bounds(&a));
+                }
                 let _ = app.emit("dota-front", now);
                 logf!(Level::Debug, "[foreground] Dota 在前台 = {now}");
             }

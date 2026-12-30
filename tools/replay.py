@@ -90,6 +90,9 @@ class H(BaseHTTPRequestHandler):
 
     def stream(self, q):
         name = q.get("file", ["raw_20260831_215612.jsonl"])[0]
+        # 只允许纯文件名，杜绝 ../ 或绝对路径穿越读取本机任意文件（与 do_GET 保持一致）
+        if not name or name in (".", "..") or Path(name).name != name or "/" in name or "\\" in name:
+            self.send_error(400, "invalid file name"); return
         # speed=0（或负数、写错）下面会除零 / 睡负数秒，直接拒掉
         try:
             speed = float(q.get("speed", ["8"])[0])
@@ -97,14 +100,18 @@ class H(BaseHTTPRequestHandler):
             speed = 0
         if not speed > 0:
             self.send_error(400, "speed must be > 0"); return
-        path = DUMP / name
-        if not path.is_file():
-            # 也在程序自己录的目录里找
-            alt = Path(os.environ.get("APPDATA", "")) / "dev.dota2helper2.app" / "records" / name
-            if alt.is_file():
-                path = alt
-            else:
-                self.send_error(404, f"no dump {name}"); return
+        bases = [DUMP]
+        appdata = os.environ.get("APPDATA", "")
+        if appdata:
+            bases.append(Path(appdata) / "dev.dota2helper2.app" / "records")
+        path = None
+        for base in bases:
+            cand = (base / name).resolve()
+            if cand.is_relative_to(base.resolve()) and cand.is_file():
+                path = cand
+                break
+        if path is None:
+            self.send_error(404, f"no dump {name}"); return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")

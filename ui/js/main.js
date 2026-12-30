@@ -117,12 +117,13 @@ async function onPacket(pkt) {
     lastAt = Date.now();
     return;
   }
-  let st = pool.update(pkt);
+  // **换局要先清缓存池再合并首包**：否则新局首包 player 为空对象（被池子守卫忽略）时，
+  // match.update(st) 会读到上一局残留的 player.team_name / spectating / gold_from_income
+  const nextId = pkt.map?.matchid;
+  if (nextId && nextId !== match.matchid) pool.reset();
+  const st = pool.update(pkt);
   const info = match.update(st);
-  // 换局要**重新取一次 st**：update 返回的是池子里那个对象的引用，reset 只是把池子换成新对象，
-  // 手里的 st 还指着上一局的合并状态；新局第一包的空 items/hero 又被池子的空对象守卫挡住，
-  // 不重取的话刚重置的净资产和新建的眼位会拿上一局的装备、眼位初始化
-  if (info.newMatch) { pool.reset(); st = pool.update(pkt); readDotaHud(); hidden = false; checkVisionMap(); }
+  if (info.newMatch) { readDotaHud(); hidden = false; checkVisionMap(); }
   // 每局记一下是什么地图：不是标准地图的不显示也不录（match.js 的 standardMap），
   // 万一哪个常规模式用的不是 start、被误关了，只有日志里看得出来
   if (info.newMatch) send("info", `[match] ${info.matchid}：地图 ${st.map?.name ?? "?"}，` +

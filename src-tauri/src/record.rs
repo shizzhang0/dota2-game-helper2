@@ -19,6 +19,11 @@ use crate::logf;
 /// 挪到全局之后，设置、退出、断流三条路都能够到它。详见 design/overlay.md。
 struct Recorder {
     enabled: bool,
+    /// 建文件 / 写入 / flush 失败后置真，避免用户修改其他无关设置时被 `refresh()` 静默重启刷错；
+    /// 仅在用户显式关闭录制开关（`want == false`）后清除。
+    halted: bool,
+    /// 单调递增的文件时间戳，防止同一秒内连续开新文件撞名覆盖（同时保持 `raw_<纯数字>` 命名不变）
+    last_ts: u64,
     sink: Option<GzEncoder<std::fs::File>>,
     since_flush: u32,
     /// 当前文件属于哪一局。换局就收尾，下一包懒建新文件。
@@ -120,6 +125,7 @@ fn match_id(v: &serde_json::Value) -> Option<String> {
 /// **时间戳留在前面**：同一局可能被录两次（比如回放看两遍），只有 matchid 会撞名。
 /// 改名放在 `finish()` 之后——这时文件已经关上了，是一次普通的重命名；
 /// 不去动正在写的那个文件的名字，Windows 上那取决于句柄的共享位，不值得赌。
+/// 若目标文件名已存在，顺延纯数字时间戳（保持 `raw_<数字>_m<id>.jsonl.gz` 兼容所有工具脚本及字典序）。
 fn tag_with_match(path: std::path::PathBuf, id: Option<&str>) -> std::path::PathBuf {
     let Some(id) = id else { return path };
     // matchid 是 GSI 包里的字符串，拼进文件名之前只认纯数字：带 `..\` 之类的能把文件挪出录制目录
@@ -131,7 +137,25 @@ fn tag_with_match(path: std::path::PathBuf, id: Option<&str>) -> std::path::Path
     if stem.contains("_m") {
         return path;
     }
-    let to = path.with_file_name(format!("{stem}_m{id}.jsonl.gz"));
+    let mut to = path.with_file_name(format!("{stem}_m{id}.jsonl.gz"));
+    if to.exists() {
+        let mut found = None;
+        if let Some(mut ts) = stem.strip_prefix("raw_").and_then(|s| s.parse::<u64>().ok()) {
+            for _ in 0..1000 {
+                ts = ts.saturating_add(1);
+                let cand = path.with_file_name(format!("raw_{ts}_m{id}.jsonl.gz"));
+                if !cand.exists() {
+                    found = Some(cand);
+                    break;
+                }
+            }
+        }
+        let Some(cand) = found else {
+            logf!(Level::Warn, "[record] 改名目标均已存在，保留原名（{}）", path.display());
+            return path;
+        };
+        to = cand;
+    }
     match std::fs::rename(&path, &to) {
         Ok(()) => to,
         Err(e) => {
@@ -140,6 +164,20 @@ fn tag_with_match(path: std::path::PathBuf, id: Option<&str>) -> std::path::Path
             path
         }
     }
+}
+
+/// 原子创建不冲突的录制文件（`create_new`），冲突时顺延纯数字时间戳。
+fn create_unique_file(dir: &std::path::Path, start_ts: u64) -> std::io::Result<(std::path::PathBuf, std::fs::File, u64)> {
+    let mut ts = start_ts;
+    for _ in 0..1000 {
+        let path = dir.join(format!("raw_{ts}.jsonl.gz"));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(f) => return Ok((path, f, ts)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => ts = ts.saturating_add(1),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "录制文件名冲突次数过多"))
 }
 
 fn size(p: &std::path::Path) -> u64 {
@@ -179,26 +217,45 @@ impl Recorder {
     ///
     /// **这样"勾上开关但没开游戏"不再产生任何文件**，也就不会再留下 0 字节的空壳；
     /// 文件名里的时间戳含义也从"你什么时候拨的开关"变成了"数据什么时候开始"。
-    fn open(&mut self, app: &tauri::AppHandle) {
-        let Some(d) = dir(app) else { return };
-        let _ = std::fs::create_dir_all(&d);
-        let path = d.join(format!("raw_{}.jsonl.gz", now()));
-        match std::fs::File::create(&path) {
-            Ok(f) => {
+    fn open(&mut self, app: &tauri::AppHandle) -> bool {
+        let Some(d) = dir(app) else {
+            logf!(Level::Error, "[record] 找不到录制目录，停止录制");
+            self.enabled = false;
+            self.halted = true;
+            return false;
+        };
+        if let Err(e) = std::fs::create_dir_all(&d) {
+            logf!(Level::Error, "[record] 建录制目录失败，停止录制: {e}");
+            self.enabled = false;
+            self.halted = true;
+            return false;
+        }
+        let start_ts = now().max(self.last_ts.saturating_add(1));
+        match create_unique_file(&d, start_ts) {
+            Ok((path, f, ts)) => {
+                self.last_ts = ts;
                 logf!(Level::Info, "[record] 开始录制 {}", path.display());
                 *CURRENT.lock().unwrap() = Some(path);
                 self.sink = Some(GzEncoder::new(f, Compression::default()));
                 self.since_flush = 0;
+                true
             }
-            Err(e) => logf!(Level::Error, "[record] 建文件失败: {e}"),
+            Err(e) => {
+                logf!(Level::Error, "[record] 建文件失败，停止录制: {e}");
+                self.enabled = false;
+                self.halted = true;
+                false
+            }
         }
     }
 }
 
 /// 启动录制子系统。必须在 GSI 起来之前调用。
 pub fn init(app: &tauri::AppHandle) {
-    *REC.lock().unwrap() = Some(Recorder { enabled: false, sink: None, since_flush: 0,
-                                           match_id: None, ended_at: None, sealed: None, skipped: None });
+    *REC.lock().unwrap() = Some(Recorder {
+        enabled: false, halted: false, last_ts: 0, sink: None, since_flush: 0,
+        match_id: None, ended_at: None, sealed: None, skipped: None,
+    });
     refresh(app);
     watchdog();
 }
@@ -213,6 +270,12 @@ pub fn refresh(app: &tauri::AppHandle) {
         && s["recordMatches"].as_bool().unwrap_or(false);
     let mut g = REC.lock().unwrap();
     let Some(r) = g.as_mut() else { return };
+    if !want {
+        r.halted = false;
+    }
+    if want && r.halted {
+        return;
+    }
     if want == r.enabled {
         return;
     }
@@ -279,7 +342,9 @@ pub fn write(app: &tauri::AppHandle, v: &serde_json::Value) {
         if id.is_none() {
             return;
         }
-        r.open(app);
+        if !r.open(app) {
+            return;
+        }
     }
     if id.is_some() {
         r.match_id = id;
@@ -291,6 +356,8 @@ pub fn write(app: &tauri::AppHandle, v: &serde_json::Value) {
     let Some(enc) = r.sink.as_mut() else { return };
     if writeln!(enc, "{line}").is_err() {
         logf!(Level::Error, "[record] 写入失败，停止录制");
+        r.enabled = false;
+        r.halted = true;
         r.close("写入失败");
         return;
     }
@@ -300,6 +367,8 @@ pub fn write(app: &tauri::AppHandle, v: &serde_json::Value) {
         r.since_flush = 0;
         if enc.flush().is_err() {
             logf!(Level::Error, "[record] flush 失败，停止录制");
+            r.enabled = false;
+            r.halted = true;
             r.close("flush 失败");
             return;
         }
@@ -369,4 +438,68 @@ fn vanished() -> bool {
 pub fn records_stat(app: tauri::AppHandle) -> serde_json::Value {
     let fs_ = files(&app);
     serde_json::json!({ "count": fs_.len(), "bytes": fs_.iter().map(|p| size(p)).sum::<u64>() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "helper2_record_test_{tag}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn detects_menu_post_game_standard_map_and_match_id() {
+        assert!(is_menu(&json!({"player": {}, "events": []})));
+        assert!(is_menu(&json!({"player": {"activity": "menu"}})));
+        assert!(!is_menu(&json!({"map": {"name": "start"}, "player": {}})));
+
+        assert!(is_post_game(&json!({"map": {"game_state": "DOTA_GAMERULES_STATE_POST_GAME"}})));
+        assert!(!is_post_game(&json!({"map": {"game_state": "DOTA_GAMERULES_STATE_GAME_IN_PROGRESS"}})));
+
+        assert_eq!(standard_map(&json!({"map": {"name": "start", "customgamename": ""}})).map(|x| x.0), Some(true));
+        assert_eq!(standard_map(&json!({"map": {"name": "start", "customgamename": "overthrow"}})).map(|x| x.0), Some(false));
+        assert_eq!(standard_map(&json!({"map": {"name": "hero_demo_main", "customgamename": ""}})).map(|x| x.0), Some(false));
+        assert!(standard_map(&json!({"player": {}})).is_none());
+
+        assert_eq!(match_id(&json!({"map": {"matchid": "9154780826"}})), Some("9154780826".into()));
+        assert_eq!(match_id(&json!({"map": {"matchid": "0"}})), None);
+        assert_eq!(match_id(&json!({"map": {"matchid": ""}})), None);
+    }
+
+    #[test]
+    fn unique_file_and_tag_with_match_avoid_overwrite_and_traversal() {
+        let dir = temp_dir("unique");
+        let (p1, _f1, ts1) = create_unique_file(&dir, 1700000000).unwrap();
+        let (p2, _f2, ts2) = create_unique_file(&dir, 1700000000).unwrap();
+        assert_eq!(ts1, 1700000000);
+        assert_eq!(ts2, 1700000001);
+        assert_ne!(p1, p2);
+        drop((_f1, _f2));
+
+        // 路径穿越 matchid 必须被拒，原文件不变
+        let stayed = tag_with_match(p1.clone(), Some("..\\evil"));
+        assert_eq!(stayed, p1);
+
+        // 正常改名
+        let tagged1 = tag_with_match(p1, Some("12345"));
+        assert_eq!(tagged1.file_name().unwrap(), "raw_1700000000_m12345.jsonl.gz");
+        assert!(tagged1.is_file());
+
+        // 若目标已存在，顺延纯数字时间戳而不覆盖
+        let clash_src = dir.join("raw_1700000000.jsonl.gz");
+        std::fs::write(&clash_src, b"second").unwrap();
+        let tagged2 = tag_with_match(clash_src, Some("12345"));
+        assert_eq!(tagged2.file_name().unwrap(), "raw_1700000001_m12345.jsonl.gz");
+        assert!(tagged1.is_file() && tagged2.is_file());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

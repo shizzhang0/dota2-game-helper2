@@ -1,6 +1,11 @@
 use std::path::PathBuf;
+use std::sync::Mutex;
 use tauri::{Emitter, Manager};
 use crate::logf;
+
+/// 串行化 `set_settings` 的读-合并-写盘-广播，避免快速连点时并发竞态写 `.tmp` 或丢更新。
+/// 不放进 `load()`：释放后再调 `tray::apply_lang` / `record::refresh`（它们内部会 `load()`），无死锁风险。
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 fn path(app: &tauri::AppHandle) -> Option<PathBuf> {
     app.path().app_config_dir().ok().map(|d| d.join("settings.json"))
@@ -67,27 +72,38 @@ pub fn get_settings(app: tauri::AppHandle) -> serde_json::Value {
 /// 原先盖在默认值上，手写进去的 `devTools` 在卡片上随便动一下就被抹掉了。
 #[tauri::command]
 pub fn set_settings(app: tauri::AppHandle, value: serde_json::Value) {
-    let mut merged = load(&app);
-    merge(&mut merged, &value);
-    if let Some(p) = path(&app) {
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
+    {
+        let _guard = WRITE_LOCK.lock().unwrap();
+        let mut merged = load(&app);
+        merge(&mut merged, &value);
+        if let Some(p) = path(&app) {
+            if let Some(dir) = p.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            // **先写临时文件再改名盖过去**：直接 fs::write 是先截断再写，写到一半断电 / 被杀，
+            // 留下的是半截 JSON，下次启动就读不出来（见 load）。同一目录里的 rename 是整个换掉，
+            // Windows 上 std::fs::rename 会覆盖已有的目标文件
+            let tmp = p.with_extension("json.tmp");
+            match serde_json::to_string_pretty(&merged) {
+                Ok(body) => {
+                    if let Err(e) = std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, &p)) {
+                        logf!(crate::log::Level::Error, "[settings] 写 settings.json 失败：{e}");
+                    }
+                }
+                Err(e) => {
+                    logf!(crate::log::Level::Error, "[settings] 序列化 settings.json 失败：{e}");
+                }
+            }
         }
-        // **先写临时文件再改名盖过去**：直接 fs::write 是先截断再写，写到一半断电 / 被杀，
-        // 留下的是半截 JSON，下次启动就读不出来（见 load）。同一目录里的 rename 是整个换掉，
-        // Windows 上 std::fs::rename 会覆盖已有的目标文件
-        let tmp = p.with_extension("json.tmp");
-        let body = serde_json::to_string_pretty(&merged).unwrap_or_default();
-        if let Err(e) = std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, &p)) {
-            logf!(crate::log::Level::Error, "[settings] 写 settings.json 失败：{e}");
-        }
+        // 日志级别立刻生效（排障时切到 debug 无需重启）
+        crate::log::set_level(merged["logLevel"].as_str().unwrap_or("info"));
+        let _ = app.emit("settings", merged); // 覆盖层监听后实时生效
     }
     // 托盘菜单在 Rust 侧，前端那份 emit 管不到它——切语言要两边都动
     crate::tray::apply_lang(&app);
     // 录制开关立刻生效。原先它挂在 GSI 收包循环上（每 100 包轮询一次设置），
     // 结果没开游戏时拨动开关完全没反应——连"关掉"都停不下来。
     crate::record::refresh(&app);
-    let _ = app.emit("settings", merged); // 覆盖层监听后实时生效
 }
 
 /// 用默认浏览器打开 Releases 页，给开发区的「打开下载页」。
@@ -109,5 +125,28 @@ pub fn open_data_dir(app: tauri::AppHandle) {
     if let Ok(dir) = app.path().app_config_dir() {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::process::Command::new("explorer").arg(dir).spawn();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn merge_recursively_preserves_unspecified_keys() {
+        let mut base = json!({
+            "show": { "mid": true, "bounty": true },
+            "devTools": true,
+            "logLevel": "info"
+        });
+        merge(&mut base, &json!({
+            "show": { "mid": false },
+            "logLevel": "debug"
+        }));
+        assert_eq!(base["show"]["mid"], false);
+        assert_eq!(base["show"]["bounty"], true);
+        assert_eq!(base["devTools"], true);
+        assert_eq!(base["logLevel"], "debug");
     }
 }

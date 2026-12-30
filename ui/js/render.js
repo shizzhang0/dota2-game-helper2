@@ -78,6 +78,9 @@ export function initPanel(container, towers) {
   initWardMap(root.querySelector('[data-cell="wardmap"]'), towers);
   initTopbar(root);
   prev = {};
+  if (typeof document !== "undefined" && document.fonts?.ready) {
+    document.fonts.ready.then(() => { prev["tw.k"] = ""; });
+  }
 }
 
 function set(node, key, value) {           // 只在变化时写 DOM
@@ -161,7 +164,7 @@ export function render(m) {
   const goff = (CIRC * (1 - gfrac)).toFixed(1);
   if (prev["g.o"] !== goff) { prev["g.o"] = goff; els.cells.glyph.fg.style.strokeDashoffset = goff; }
 
-  placeBlocks(m.minimap || { large: false, right: false });
+  placeBlocks(m.minimap || { large: false, right: false }, show);
   renderTopbar(root, m, show);
 
   const e = m.econ || { networth: 0, gpm: 0, xpm: 0 };
@@ -214,7 +217,7 @@ const BASE = { timers: 0.58, minibar: 1 };
 // 块的边框 1 + 上内边距 8：内容顶边离块顶边多远（未缩放）
 const INSET = 9;
 
-function placeBlocks(mmOpt) {
+function placeBlocks(mmOpt, show = {}) {
   const W = innerWidth, H = innerHeight;
   if (!W || !H) return;
   const k = H / 1080;
@@ -229,9 +232,15 @@ function placeBlocks(mmOpt) {
     if (el.style.left !== l) el.style.left = l;
     if (el.style.top !== t) el.style.top = t;
   };
-  // 宽度每轮现量：显示项开关会让块变窄，字体加载前后也不一样。offsetWidth 是未缩放的值
+  // 缓存未缩放宽度，仅在显示开关/视口/字体变化时重测，避免每 250ms 强制同步回流；
+  // 严禁缓存 offsetWidth === 0（隐藏或首帧未布局时测出 0 会导致后续永久偏右）
   const t = els.blocks.timers, st = sc("timers");
-  put(t, W / 2 - t.offsetWidth * st / 2, TIMERS_TOP * k - INSET * st);
+  const twKey = TIMER_IDS.map(id => (show[id] === false ? "0" : "1")).join("") + `:${W}x${H}`;
+  if (!t.hidden && (prev["tw.k"] !== twKey || !(prev["tw.w"] > 0))) {
+    const w = t.offsetWidth;
+    if (w > 0) { prev["tw.k"] = twKey; prev["tw.w"] = w; }
+  }
+  put(t, W / 2 - (prev["tw.w"] || 0) * st / 2, TIMERS_TOP * k - INSET * st);
 
   // minibar：宽度 = 小地图外框的宽（屏幕边到外框另一侧），底边贴外框顶边。
   // 小地图在右边时只是整栏挪过去，内部顺序不变（用户定：不镜像）

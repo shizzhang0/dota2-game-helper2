@@ -41,22 +41,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: 前端语法检查
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 前端语法检查与单元测试
         shell: bash
         run: |
           # ui/js 下是原生 ES 模块，但扩展名是 .js；node --check 只有 .mjs
           # 才按模块解析，直接检查 .js 会在第一个 import 上报错。
-          mkdir -p .syntax-check
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
           for f in ui/js/*.js; do
-            cp "$f" ".syntax-check/$(basename "${f%.js}").mjs"
+            cp "$f" "$tmp/$(basename "${f%.js}").mjs"
           done
           fail=0
-          for f in .syntax-check/*.mjs; do
+          for f in "$tmp"/*.mjs; do
             node --check "$f" || fail=1
           done
-          exit $fail
+          [ "$fail" -eq 0 ]
+          node --test tools/test_ui.mjs
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -70,6 +78,12 @@ jobs:
         env:
           PYTHONUTF8: '1'
         run: python tools/build_site.py
+
+      - name: Rust Clippy 与单元测试
+        shell: bash
+        run: |
+          cargo clippy --all-targets --locked --manifest-path src-tauri/Cargo.toml -- -D warnings
+          cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       # release 而不是 debug：windows_subsystem = "windows" 只在 release 生效，
       # 而 release 才是实际要跑的那个产物。
