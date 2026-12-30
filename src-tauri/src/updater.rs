@@ -10,6 +10,7 @@
 //! 托盘的「有新版本」一项也在这里：前端查到新版本后把版本号告诉 Rust（`set_update_available`），
 //! 托盘菜单重建时多一项，点了打开设置卡片——更新按钮在卡片的版本那一行。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -20,6 +21,15 @@ use crate::logf;
 
 /// 前端查到的新版本号。托盘菜单据此多一项
 static AVAILABLE: Mutex<Option<String>> = Mutex::new(None);
+/// 防止同时并发跑两次下载安装
+static INSTALLING: AtomicBool = AtomicBool::new(false);
+
+struct InstallGuard;
+impl Drop for InstallGuard {
+    fn drop(&mut self) {
+        INSTALLING.store(false, Ordering::Release);
+    }
+}
 
 pub fn available() -> Option<String> {
     AVAILABLE.lock().unwrap().clone()
@@ -36,8 +46,16 @@ pub fn app_installed() -> bool {
 
 #[tauri::command]
 pub fn set_update_available(app: AppHandle, version: Option<String>) {
-    let changed = *AVAILABLE.lock().unwrap() != version;
-    *AVAILABLE.lock().unwrap() = version;
+    // 必须先释放 AVAILABLE 锁再调 tray::apply_lang：build_menu 会回调 available() 再次加锁，持锁调用会死锁
+    let changed = {
+        let mut g = AVAILABLE.lock().unwrap();
+        if *g != version {
+            *g = version;
+            true
+        } else {
+            false
+        }
+    };
     if changed {
         crate::tray::apply_lang(&app);   // 菜单整个重建，见 tray.rs
     }
@@ -56,6 +74,10 @@ pub async fn update_install(app: AppHandle) -> Result<(), String> {
     if !app_installed() {
         return Err("portable".into());
     }
+    if INSTALLING.swap(true, Ordering::AcqRel) {
+        return Err("busy".into());
+    }
+    let _guard = InstallGuard;
     let updater = app.updater().map_err(|e| e.to_string())?;
     let update = updater.check().await.map_err(|e| {
         logf!(Level::Warn, "[update] 读 latest.json 失败: {e}");

@@ -12,8 +12,8 @@
 //! 下拉框的弹出层也可能伸出卡片。这时切成穿透，松手那一下就落进游戏里了。
 //! 所以只有在左键松开时才允许从"吃鼠标"切回"穿透"。
 
-use std::sync::atomic::Ordering;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex};
 use tauri::{AppHandle, Manager};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
@@ -23,6 +23,12 @@ use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 /// `None` = 卡片没开。
 static CARD: Mutex<Option<[f64; 4]>> = Mutex::new(None);
 
+/// 编辑态门控：用 `Mutex<bool>` + `Condvar` 配合 `wait_while`，非编辑态零轮询休眠且不丢失唤醒。
+static GATE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// 覆盖层窗口位置变化后标脏，下一轮刷新 `origin`
+static ORIGIN_DIRTY: AtomicBool = AtomicBool::new(false);
+
 /// 矩形往外放这么多物理像素再判，免得贴着边缘时一会儿穿透一会儿不穿透
 const MARGIN: f64 = 8.0;
 
@@ -31,41 +37,63 @@ pub fn set_card_rect(rect: Option<[f64; 4]>) {
     *CARD.lock().unwrap() = rect;
 }
 
+/// 通知命中检测线程进入 / 退出编辑态（由 `main.rs::set_edit` 调用）。
+pub fn set_editing(on: bool) {
+    let (lock, cvar) = &GATE;
+    *lock.lock().unwrap() = on;
+    cvar.notify_all();
+}
+
+/// 覆盖层同步显示器位置/尺寸后使缓存的客户区原点失效。
+pub fn invalidate_origin() {
+    ORIGIN_DIRTY.store(true, Ordering::Relaxed);
+}
+
 pub fn spawn(app: AppHandle) {
     std::thread::spawn(move || {
         // 上一次实际设下去的值。None = 还没设过（启动时窗口本来就是穿透的）
         let mut applied: Option<bool> = None;
-        // 窗口客户区左上角的屏幕坐标。窗口启动时就铺满主屏、之后不再挪，进编辑态时读一次
+        // 窗口客户区左上角的屏幕坐标。进编辑态或窗口移动后读取
         let mut origin: Option<(f64, f64)> = None;
         loop {
-            std::thread::sleep(std::time::Duration::from_millis(30));
-            let Some(w) = app.get_webview_window("overlay") else { continue };
-            let edit = crate::EDIT.load(Ordering::Relaxed);
-            // 不在编辑态一律穿透。set_edit 自己也会设，这里再兜一次：
-            // 万一两边的时序交错（这一圈读到的还是编辑态），下一圈就纠正回来，
-            // 不会留下一张挡住全屏的膜
-            let ignore = if !edit {
+            // 非编辑态：先确保恢复穿透并清空 origin（兜底防时序交错留下全屏膜），再阻塞休眠
+            let (lock, cvar) = &GATE;
+            if !*lock.lock().unwrap() {
                 origin = None;
-                true
-            } else {
-                if origin.is_none() {
-                    origin = w.inner_position().ok().map(|p| (p.x as f64, p.y as f64));
-                }
-                let inside = match (*CARD.lock().unwrap(), origin) {
-                    (Some([x, y, cw, ch]), Some((ox, oy))) => {
-                        let mut pt = POINT::default();
-                        unsafe { GetCursorPos(&mut pt) }.is_ok() && {
-                            let (px, py) = (pt.x as f64 - ox, pt.y as f64 - oy);
-                            px >= x - MARGIN && px <= x + cw + MARGIN
-                                && py >= y - MARGIN && py <= y + ch + MARGIN
-                        }
+                if applied != Some(true) {
+                    if let Some(w) = app.get_webview_window("overlay") {
+                        let _ = w.set_ignore_cursor_events(true);
                     }
-                    _ => false,
-                };
-                let held = (unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16 & 0x8000) != 0;
-                // 按住左键时维持现状（见文件头）；第一次进编辑态还没设过，按鼠标位置定
-                if held && applied.is_some() { applied.unwrap() } else { !inside }
+                }
+                let g = lock.lock().unwrap();
+                let _g = cvar.wait_while(g, |editing| !*editing).unwrap();
+                // 刚唤醒进编辑态，重置 applied 以便按当前鼠标位置立即生效
+                applied = None;
+                continue;
+            }
+
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            if !*lock.lock().unwrap() {
+                continue;
+            }
+            let Some(w) = app.get_webview_window("overlay") else { continue };
+            if ORIGIN_DIRTY.swap(false, Ordering::Relaxed) || origin.is_none() {
+                origin = w.inner_position().ok().map(|p| (p.x as f64, p.y as f64));
+            }
+            let inside = match (*CARD.lock().unwrap(), origin) {
+                (Some([x, y, cw, ch]), Some((ox, oy))) => {
+                    let mut pt = POINT::default();
+                    unsafe { GetCursorPos(&mut pt) }.is_ok() && {
+                        let (px, py) = (pt.x as f64 - ox, pt.y as f64 - oy);
+                        px >= x - MARGIN && px <= x + cw + MARGIN
+                            && py >= y - MARGIN && py <= y + ch + MARGIN
+                    }
+                }
+                _ => false,
             };
+            let held = (unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } as u16 & 0x8000) != 0;
+            // 按住左键时维持现状（见文件头）；第一次进编辑态还没设过，按鼠标位置定
+            let ignore = if let (true, Some(a)) = (held, applied) { a } else { !inside };
             if applied != Some(ignore) && w.set_ignore_cursor_events(ignore).is_ok() {
                 applied = Some(ignore);
             }

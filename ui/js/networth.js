@@ -148,14 +148,7 @@ function slotUsed(prev, now) {
 }
 
 function vanished(prev, now) {
-  const left = new Map();
-  for (const x of now) left.set(x.key, (left.get(x.key) || 0) + 1);
-  const out = [];
-  for (const x of prev) {
-    const n = left.get(x.key) || 0;
-    if (n > 0) left.set(x.key, n - 1); else out.push(x.cost);
-  }
-  return out;
+  return vanishedItems(prev, now).map(x => x.cost);
 }
 
 /**
@@ -1309,7 +1302,9 @@ export class EconTracker {
       回放里认不出信使是谁的，十人复算评估不了，只能看自视角：九对里触发 5 次全在撼地者和拉比克 9099796496，
       撼地者平均|差| 23 → 7、拉比克 23 → 20，其余七局一模一样。认不出自己的信使（死了之类）就不触发，和原来一样等期限 */
   noteCourier(state, prices, clock) {
-    const team = state.player?.team_name === "dire" ? 3 : 2;
+    const tn = state.player?.team_name;
+    if (tn !== "radiant" && tn !== "dire") { this.courierD = null; this.courierCloser = false; return; }
+    const team = tn === "dire" ? 3 : 2;
     const h = state.hero;
     // 自己的信使在小地图上的图标和队友的不一样（队友的是 minimap_plaincircle）
     const c = Object.values(state.minimap || {}).find(o => o && o.unitname === "npc_dota_courier"

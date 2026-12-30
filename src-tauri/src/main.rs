@@ -23,6 +23,27 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 /// 编辑态：打开设置卡片。鼠标穿透由 hittest.rs 管——只有卡片上不穿透
 pub(crate) static EDIT: AtomicBool = AtomicBool::new(false);
 
+/// 将覆盖层窗口对齐到主显示器（仅在物理位置或尺寸不一致时才动窗口句柄，避免无谓重绘/焦点扰动）。
+pub fn sync_overlay_bounds(app: &tauri::AppHandle) {
+    let Some(w) = app.get_webview_window("overlay") else { return };
+    let Ok(Some(mon)) = w.primary_monitor() else { return };
+    let want_pos = *mon.position();
+    let want_size = *mon.size();
+    if w.outer_position().ok() == Some(want_pos) && w.outer_size().ok() == Some(want_size) {
+        return;
+    }
+    if let Err(e) = w.set_position(want_pos).and_then(|_| w.set_size(want_size)) {
+        logf!(Level::Warn, "[overlay] 同步覆盖层尺寸失败: {e}");
+        return;
+    }
+    hittest::invalidate_origin();
+    logf!(
+        Level::Info,
+        "[overlay] 同步覆盖层尺寸 {}x{} @ ({}, {})",
+        want_size.width, want_size.height, want_pos.x, want_pos.y
+    );
+}
+
 /// 设置编辑态。热键、托盘菜单、面板上的「完成」按钮共用这一份，别各存一份状态。
 ///
 /// 注意：这里**绝不能**调用 global_shortcut 的 register/unregister。
@@ -31,6 +52,13 @@ pub(crate) static EDIT: AtomicBool = AtomicBool::new(false);
 /// 退出编辑态的 ESC 因此改由前端监听 keydown 实现（见 ui/js/main.js）。
 pub fn set_edit(app: &tauri::AppHandle, on: bool) {
     EDIT.store(on, Ordering::Relaxed);
+    if !on {
+        // 先让 hittest 停轮询再恢复穿透，防止并发写回 ignore=false
+        hittest::set_editing(false);
+    }
+    if on {
+        sync_overlay_bounds(app);
+    }
     if let Some(w) = app.get_webview_window("overlay") {
         // **进出编辑态都先设成穿透**：编辑态下只有设置卡片吃鼠标，由 hittest.rs 按鼠标位置
         // 随时切换（v1.4.0 起；原先编辑态整窗不穿透，卡片以外点不到游戏，见那个文件的头注释）
@@ -39,6 +67,9 @@ pub fn set_edit(app: &tauri::AppHandle, on: bool) {
         if on {
             let _ = w.set_focus();
         }
+    }
+    if on {
+        hittest::set_editing(true);
     }
     let _ = app.emit("edit", on);
     logf!(Level::Info, "[edit] 编辑态 = {on}");
@@ -123,12 +154,17 @@ fn main() {
                 }
             }
             let w = app.get_webview_window("overlay").unwrap();
-            if let Some(mon) = w.primary_monitor()? {
-                let pos = mon.position();
-                w.set_position(tauri::PhysicalPosition::new(pos.x, pos.y))?;
-                w.set_size(*mon.size())?;
-            }
+            sync_overlay_bounds(app.handle());
             w.set_ignore_cursor_events(true)?;
+            let app_ev = app.handle().clone();
+            w.on_window_event(move |ev| {
+                if matches!(ev, tauri::WindowEvent::ScaleFactorChanged { .. }) {
+                    // 不在 ScaleFactorChanged 回调内同步 set_size（易被 tao 随后的默认 resize 覆写或重入），
+                    // 投递到下一轮主线程事件循环再同步
+                    let app_cb = app_ev.clone();
+                    let _ = app_ev.run_on_main_thread(move || sync_overlay_bounds(&app_cb));
+                }
+            });
 
             tray::setup(app.handle())?;
 

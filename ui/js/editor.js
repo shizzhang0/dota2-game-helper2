@@ -1,6 +1,6 @@
 import { SHOW_KEYS, DEFAULTS, loadSettings, saveSettings } from "./settings.js";
 import { isTauri, fetchConstant } from "./source.js";
-import { checkUpdate, lastUpdate, onUpdate, openReleasePage, isInstalled, installUpdate } from "./update.js";
+import { checkUpdate, lastUpdate, onUpdate, openReleasePage, isInstalled, installUpdate, installState, onInstall } from "./update.js";
 import { icon, CELL_ICON } from "./icons.js";
 import { t, loadLang, LANGS } from "./i18n.js";
 import { minimapOpts, onDotaHud, MINIMAP_MODES } from "./dotahud.js";
@@ -96,59 +96,65 @@ function initRecords(stat) {
     启动那次由 main.js 发起，这里只负责显示——**卡片可能在结果回来之前或之后建**，
     切语言还会整卡重建，所以建的时候先套用 `lastUpdate()`，再订阅之后的变化。
     订阅在模块级只留一份：重建时先退掉旧的，不然每切一次语言多挂一个监听。 */
-let offUpdate = null;
+let offUpdate = null, offInstall = null, updFlash = 0;
 function initUpdate(badge, msg, checkBtn, relBtn, nowBtn) {
+  clearTimeout(updFlash); updFlash = 0;
+  offUpdate?.(); offUpdate = null;
+  offInstall?.(); offInstall = null;
   if (!isTauri()) { checkBtn.disabled = true; return; }
   // 有新版本时：安装版给「立即更新」（一键更新），绿色版给「打开下载页」。
   // 一键更新失败（连不上、Release 里没有 latest.json……）就退回「打开下载页」
-  let installed = false, failed = false, clicked = false, flash = 0;
+  let installed = false, clicked = false;
   // **检查的过程只在按钮上体现，不加状态行**（2026-10-09 修）：原先点了之后底下多出一行
   // "正在检查…"，不到一秒结果回来又清掉，卡片一高一矮、底部按钮跟着跳，看着像整张卡片在闪。
   // 现在按钮字变成"正在检查…"、查完显示"已是最新"两秒再变回来；按钮钉了最小宽度，字变了不挤动别的。
   // 状态行只留给需要一直挂着的：连不上、一键更新的下载进度和失败
   const setCheck = (key) => { checkBtn.textContent = t(key); };
-  const show = (r) => {
-    if (!r) return;
-    clearTimeout(flash);
-    msg.textContent = r.state === "fail" ? t("card.updFail") : "";
-    checkBtn.disabled = r.state === "checking";
-    if (r.state === "checking") setCheck("card.updChecking");
-    else if (r.state === "latest" && clicked) {
-      setCheck("card.updLatest");
-      flash = setTimeout(() => setCheck("card.checkUpdate"), 2000);
-    } else setCheck("card.checkUpdate");
-    if (r.state !== "checking") clicked = false;
-    if (r.state === "new") {
-      badge.hidden = false;
-      badge.textContent = `NEW ${r.version}`;
-    } else if (r.state === "latest") {
-      badge.hidden = true;
+  const sync = (r = lastUpdate(), ins = installState(), fromCheck = false) => {
+    if (r) {
+      if (fromCheck) { clearTimeout(updFlash); updFlash = 0; }
+      checkBtn.disabled = r.state === "checking";
+      if (r.state === "checking") setCheck("card.updChecking");
+      else if (fromCheck && r.state === "latest" && clicked) {
+        setCheck("card.updLatest");
+        updFlash = setTimeout(() => { updFlash = 0; setCheck("card.checkUpdate"); }, 2000);
+      } else if (!updFlash) setCheck("card.checkUpdate");
+      if (r.state !== "checking") clicked = false;
+      if (r.state === "new") {
+        badge.hidden = false;
+        badge.textContent = `NEW ${r.version}`;
+      } else if (r.state === "latest") {
+        badge.hidden = true;
+      }
     }
+    const busy = ins.state === "downloading" || ins.state === "installing";
+    const failed = ins.state === "failed";
+    nowBtn.disabled = busy;
     // 失败时 NEW 不动：之前查到过的新版不会因为这次没连上就不存在了。
     // 「打开下载页」只在有新版本时出现，顶替「检查更新」的位置——平时它用不上，摆着只占地方
     nowBtn.hidden = badge.hidden || !installed || failed;
     relBtn.hidden = badge.hidden || !nowBtn.hidden;
     checkBtn.hidden = !badge.hidden;
+    if (ins.state === "downloading") {
+      msg.textContent = ins.downloaded > 0
+        ? `${t("card.updDownloading")} ${ins.total ? Math.floor(ins.downloaded / ins.total * 100) + "%" : mb(ins.downloaded)}`
+        : `${t("card.updDownloading")}…`;
+    } else if (ins.state === "installing") {
+      msg.textContent = t("card.updInstalling");
+    } else if (ins.state === "failed") {
+      msg.textContent = t("card.updInstallFail");
+    } else if (r?.state === "fail") {
+      msg.textContent = t("card.updFail");
+    } else {
+      msg.textContent = "";
+    }
   };
-  offUpdate?.();
-  offUpdate = onUpdate(show);
-  show(lastUpdate());
-  isInstalled().then(v => { installed = v; show(lastUpdate()); });
+  offUpdate = onUpdate((r) => sync(r, installState(), true));
+  offInstall = onInstall((ins) => sync(lastUpdate(), ins, false));
+  sync(lastUpdate(), installState(), true);
+  isInstalled().then(v => { installed = v; sync(lastUpdate(), installState(), false); });
   checkBtn.addEventListener("click", () => { clicked = true; checkUpdate(); });
-  nowBtn.addEventListener("click", async () => {
-    nowBtn.disabled = true;
-    msg.textContent = t("card.updDownloading") + "…";
-    const err = await installUpdate((got, total) => {
-      msg.textContent = got >= (total || Infinity) ? t("card.updInstalling")
-        : `${t("card.updDownloading")} ${total ? Math.floor(got / total * 100) + "%" : mb(got)}`;
-    });
-    // 走到这里就是没装成（装成的话程序已经退出了）
-    nowBtn.disabled = false;
-    failed = true;
-    show(lastUpdate());
-    msg.textContent = t("card.updInstallFail");
-    window.__TAURI__.core.invoke("log_front", { level: "warn", msg: `[update] ${err}` }).catch(() => {});
-  });
+  nowBtn.addEventListener("click", () => { installUpdate(); });
   // 先退出编辑态：编辑态下覆盖层置顶且不穿透鼠标，打开的浏览器被压在下面点不到
   relBtn.addEventListener("click", () => { doneCb?.(); openReleasePage(); });
 }
@@ -156,6 +162,8 @@ function initUpdate(badge, msg, checkBtn, relBtn, nowBtn) {
 export async function initEditor(cardEl, onDone) {
   card = cardEl; doneCb = onDone;
   new ResizeObserver(() => { if (!card.hidden) reportRect(); }).observe(card);
+  // 分辨率 / DPI 缩放变化时钳回视口并按最新 devicePixelRatio 重报物理像素矩形
+  addEventListener("resize", () => { if (card && !card.hidden) keepInView(); });
   await build(await loadSettings());
 }
 
@@ -301,8 +309,12 @@ async function build(s) {
   });
   bar.addEventListener("pointermove", (ev) => {
     if (!dragging) return;
-    card.style.left = `${ox + ev.clientX - sx}px`;
-    card.style.top  = `${oy + ev.clientY - sy}px`;
+    // 钳制位置，确保标题栏始终留在视口内可抓取（高 DPI 小屏卡片超屏高时也保证顶栏可达）
+    const w = card.offsetWidth, barH = bar.offsetHeight || 32;
+    const nx = Math.min(Math.max(8 - w + 64, ox + ev.clientX - sx), Math.max(8, innerWidth - 64));
+    const ny = Math.min(Math.max(8, oy + ev.clientY - sy), Math.max(8, innerHeight - barH - 8));
+    card.style.left = `${Math.round(nx)}px`;
+    card.style.top  = `${Math.round(ny)}px`;
     reportRect();
   });
   // 收尾不能只听 pointerup：被系统打断（pointercancel）或捕获被抢走（lostpointercapture，

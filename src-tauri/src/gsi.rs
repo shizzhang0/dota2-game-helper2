@@ -15,6 +15,7 @@ const MAX_BODY: usize = 4 * 1024 * 1024;
 /// **没带 auth 段的放行**（只记一次 Warn）：升级到带 token 的版本时 ensure_cfg 会重写配置文件，
 /// 但 Dota 只在启动时读 GSI 配置——游戏开着的时候升级，这一局 Dota 一直按旧配置发，
 /// 不放行的话覆盖层整局一片空白。带了 auth 但 token 不对的才丢。
+#[derive(Debug, PartialEq)]
 enum Auth { Ok, Missing, Wrong }
 
 fn check_auth(v: &serde_json::Value) -> Auth {
@@ -92,4 +93,18 @@ pub fn spawn(app: AppHandle) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn validates_auth_token_states() {
+        assert_eq!(check_auth(&json!({"map": {}})), Auth::Missing);
+        assert_eq!(check_auth(&json!({"auth": {"token": crate::gsicfg::AUTH_TOKEN}})), Auth::Ok);
+        assert_eq!(check_auth(&json!({"auth": {"token": "other"}})), Auth::Wrong);
+        assert_eq!(check_auth(&json!({"auth": {}})), Auth::Wrong);
+    }
 }
