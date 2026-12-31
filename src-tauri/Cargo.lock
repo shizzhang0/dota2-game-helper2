@@ -838,7 +838,7 @@ dependencies = [
 
 [[package]]
 name = "dota2-game-helper2"
-version = "1.4.7"
+version = "1.4.8"
 dependencies = [
  "flate2",
  "serde",

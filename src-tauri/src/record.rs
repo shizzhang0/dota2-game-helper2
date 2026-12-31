@@ -394,15 +394,15 @@ pub fn shutdown() {
 fn watchdog() {
     std::thread::spawn(|| loop {
         std::thread::sleep(std::time::Duration::from_secs(2));
-        let idle = {
-            let last = LAST_WRITE.load(Ordering::Relaxed);
-            last != 0 && now().saturating_sub(last) >= IDLE_SECS
-        };
         let mut g = REC.lock().unwrap();
         let Some(r) = g.as_mut() else { continue };
         if r.sink.is_none() {
             continue;
         }
+        // 必须在持有 REC 锁并确认 sink 存在后再读 LAST_WRITE：
+        // 避免锁外算出旧的 idle=true，而此时 write() 刚为新一局建文件写入首包，导致新文件被误封口
+        let last = LAST_WRITE.load(Ordering::Relaxed);
+        let idle = last != 0 && now().saturating_sub(last) >= IDLE_SECS;
         if idle {
             r.close("断流");
         } else if r.ended_at.is_some() {
